@@ -1,4 +1,3 @@
-
 export interface ClickUpUser {
   id: number;
   username: string;
@@ -44,6 +43,11 @@ export interface ClickUpStatus {
   color: string;
 }
 
+export interface ClickUpPriority {
+  priority: string;
+  color: string;
+}
+
 export interface ClickUpTask {
   id: string;
   name: string;
@@ -51,6 +55,11 @@ export interface ClickUpTask {
   status: ClickUpStatus;
   assignees: ClickUpAssignee[];
   comments?: ClickUpComment[];
+  time_estimate?: number;
+  time_spent?: number;
+  priority: ClickUpPriority | null;
+  due_date: string | null;
+  url: string;
 }
 
 export interface ClickUpComment {

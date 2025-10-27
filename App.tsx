@@ -18,6 +18,30 @@ declare global {
     }
 }
 
+const formatMilliseconds = (ms: number | undefined | null): string => {
+    if (ms === undefined || ms === null || ms === 0) {
+        return 'N/A';
+    }
+    const totalSeconds = Math.floor(ms / 1000);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+
+    let result = '';
+    if (hours > 0) {
+        result += `${hours}h `;
+    }
+    if (minutes > 0 || hours === 0) {
+        result += `${minutes}m`;
+    }
+    return result.trim() || '0m';
+};
+
+const formatDueDate = (timestamp: string | null): string => {
+    if (!timestamp) return 'N/A';
+    // Timestamps from ClickUp are strings of numbers (milliseconds)
+    return new Date(parseInt(timestamp, 10)).toLocaleDateString('pt-BR');
+};
+
 
 const App: React.FC = () => {
     // State
@@ -199,6 +223,9 @@ const App: React.FC = () => {
                 return;
             }
 
+            const totalTimeEstimate = tasks.reduce((acc, task) => acc + (task.time_estimate || 0), 0);
+            const totalTimeSpent = tasks.reduce((acc, task) => acc + (task.time_spent || 0), 0);
+
             const tasksWithComments = await Promise.all(tasks.map(async task => {
                 const comments = await clickupService.getTaskComments(activeClickupApiKey, task.id);
                 return { ...task, comments };
@@ -207,25 +234,54 @@ const App: React.FC = () => {
             const promptData = tasksWithComments.map(task => `
 - Título da Tarefa: "${task.name}"
 - Status: ${task.status.status}
+- Prioridade: ${task.priority ? task.priority.priority : 'Nenhuma'}
+- Data de Entrega: ${formatDueDate(task.due_date)}
+- Tempo Estimado: ${formatMilliseconds(task.time_estimate)}
+- Tempo Realizado: ${formatMilliseconds(task.time_spent)}
 - Descrição: ${task.description || 'Nenhuma descrição.'}
-- Comentários: ${task.comments && task.comments.length > 0 ? task.comments.map(c => `  - ${c.user.username}: "${c.comment_text}"`).join('\n') : 'Nenhum comentário.'}`
-            ).join('\n');
+- Comentários: ${task.comments && task.comments.length > 0 ? task.comments.map(c => `  - ${c.user.username}: "${c.comment_text}"`).join('\n') : 'Nenhum comentário.'}
+- Link: ${task.url}`
+            ).join('\n\n');
 
             const personName = selectedUser ? users.find(u => u.id.toString() === selectedUser)?.username : "a equipe";
             const sprintName = lists.find(l => l.id === selectedList)?.name;
-            const instructionsSection = summaryInstructions ? `\nInstrução adicional do usuário para guiar o resumo: "${summaryInstructions}"\n` : '';
-
+            
             const finalPrompt = `
-Por favor, atue como um sistema de apoio ao Gerente de Projetos analisando o trabalho realizado.
-Com base nos seguintes dados de tarefas do ClickUp para a sprint "${sprintName}", gere um resumo conciso e informativo sobre o que ${personName} realizou.
-${instructionsSection}
-O resumo deve:
-1.  Destacar as principais realizações e tarefas concluídas.
-2.  Mencionar o progresso geral.
-3.  Se houver informações nos comentários que sugiram desafios ou bloqueios, mencione-os de forma construtiva.
-4.  Use um tom profissional e direto. Formate o resultado em markdown para melhor legibilidade, usando títulos e listas.
+**Análise Crítica de Desempenho de Sprint para Gerente de Projetos**
 
-Aqui estão os dados das tarefas:
+**Contexto:**
+Você está analisando os dados da sprint "${sprintName}" do ClickUp para ${personName}. Seu objetivo é fornecer um resumo gerencial que vá além da simples listagem de tarefas, focando criticamente na eficiência, precisão do planejamento e identificação de gargalos.
+
+**Métricas Globais da Sprint:**
+- **Tempo Total Estimado:** ${formatMilliseconds(totalTimeEstimate)}
+- **Tempo Total Realizado:** ${formatMilliseconds(totalTimeSpent)}
+
+**Instrução Adicional do Usuário:**
+${summaryInstructions || "Nenhuma instrução específica fornecida."}
+
+**Seu Resumo DEVE Conter as Seguintes Seções (use este formato exato):**
+
+**1. Resumo Executivo:**
+   - Inicie com uma avaliação geral do desempenho na sprint. Compare diretamente o "Tempo Total Estimado" com o "Tempo Total Realizado". Calcule a variação (ex: "A sprint excedeu o tempo estimado em X horas/minutos" ou "foi concluída Y horas/minutos abaixo do estimado"). Comente sobre a acurácia do planejamento com base nessa variação.
+
+**2. Destaques e Entregas de Valor:**
+   - Liste as 2-3 realizações mais importantes ou de maior impacto concluídas na sprint. Considere tarefas de alta prioridade ou que eram críticas.
+
+**3. Análise de Desvios de Estimativa:**
+   - Crie duas sub-listas claras:
+     - **Tarefas que Excederam o Estimado:** Identifique TODAS as tarefas onde o tempo realizado foi significativamente maior que o estimado. Para cada uma, cite o nome da tarefa, a estimativa, o tempo real e a diferença. Se os comentários ou a descrição fornecerem pistas (ex: "bloqueio", "dificuldade inesperada", "mudança de escopo"), mencione-as como possíveis causas.
+     - **Tarefas Concluídas Abaixo do Estimado:** Identifique tarefas onde o tempo realizado foi notavelmente menor. Aponte isso como um ponto de eficiência ou uma possível superestimação no planejamento.
+
+**4. Pontos de Atenção e Bloqueios:**
+   - Analise os comentários e descrições em busca de palavras-chave como "bloqueio", "impedimento", "atraso", "ajuda", "dúvida". Sintetize quaisquer desafios ou problemas recorrentes que possam ter impactado o andamento das tarefas.
+
+**5. Conclusão e Recomendações:**
+   - Finalize com uma breve conclusão sobre a sprint e sugira um ou dois pontos de ação para a próxima. (Ex: "Revisar o processo de estimativa para tarefas do tipo X", "Melhorar a comunicação sobre bloqueios Y").
+
+**Formato:** Use Markdown, com títulos (##), listas (-), e negrito (**) para clareza e legibilidade.
+
+**Dados das Tarefas para Análise:**
+---
 ${promptData}
             `;
             
