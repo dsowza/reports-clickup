@@ -1,0 +1,5 @@
+{
+  "name": "Gerador de Resumo ClickUp com Gemini",
+  "description": "Uma aplicação web para gerar resumos de sprints do ClickUp utilizando a API do Gemini. Insira sua chave de API do ClickUp, selecione o time, espaço, diretório e sprint para gerar um resumo detalhado das tarefas.",
+  "requestFramePermissions": []
+}

@@ -1,0 +1,368 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import type { ClickUpTeam, ClickUpUser, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask } from './types';
+import * as clickupService from './services/clickupService';
+import { generateSummary } from './services/geminiService';
+import HelpModal from './components/HelpModal';
+import Loader from './components/Loader';
+import SelectInput from './components/SelectInput';
+
+declare global {
+    interface Window {
+        marked: {
+            parse: (markdown: string) => string;
+        };
+        htmlDocx: {
+            asBlob: (html: string) => Blob;
+        };
+        saveAs: (blob: Blob, filename: string) => void;
+    }
+}
+
+
+const App: React.FC = () => {
+    // State
+    const [clickupApiKey, setClickupApiKey] = useState('');
+    const [activeClickupApiKey, setActiveClickupApiKey] = useState(''); // Key that triggers data loading
+    const [geminiApiKey, setGeminiApiKey] = useState('');
+    const [isLoading, setIsLoading] = useState(false);
+    const [isGenerating, setIsGenerating] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
+
+    // Data State
+    const [teams, setTeams] = useState<ClickUpTeam[]>([]);
+    const [users, setUsers] = useState<ClickUpUser[]>([]);
+    const [spaces, setSpaces] = useState<ClickUpSpace[]>([]);
+    const [folders, setFolders] = useState<ClickUpFolder[]>([]);
+    const [lists, setLists] = useState<ClickUpList[]>([]);
+    
+    // Selection State
+    const [selectedTeam, setSelectedTeam] = useState('');
+    const [selectedUser, setSelectedUser] = useState('');
+    const [selectedSpace, setSelectedSpace] = useState('');
+    const [selectedFolder, setSelectedFolder] = useState('');
+    const [selectedList, setSelectedList] = useState('');
+
+    // Summary State
+    const [summaryInstructions, setSummaryInstructions] = useState('');
+    const [summary, setSummary] = useState('');
+
+    const isDataLoaded = teams.length > 0;
+
+    // Load API keys from localStorage on initial render
+    useEffect(() => {
+        const savedClickupKey = localStorage.getItem('clickupApiKey');
+        if (savedClickupKey) {
+            setClickupApiKey(savedClickupKey);
+            setActiveClickupApiKey(savedClickupKey);
+        }
+        const savedGeminiKey = localStorage.getItem('geminiApiKey');
+        if (savedGeminiKey) {
+            setGeminiApiKey(savedGeminiKey);
+        }
+    }, []);
+
+    const handleLoadInitialData = useCallback(async () => {
+        if (!activeClickupApiKey) return;
+        
+        setError(null);
+        setIsLoading(true);
+        setTeams([]);
+        // Reset all selections and data
+        setSelectedTeam('');
+        setUsers([]);
+        setSelectedSpace('');
+        setSpaces([]);
+        setSelectedFolder('');
+        setFolders([]);
+        setSelectedList('');
+        setLists([]);
+        setSummary('');
+
+        try {
+            const fetchedTeams = await clickupService.getTeams(activeClickupApiKey);
+            setTeams(fetchedTeams);
+        } catch (e) {
+            if (e instanceof Error) setError(e.message);
+            else setError("An unknown error occurred.");
+        } finally {
+            setIsLoading(false);
+        }
+    }, [activeClickupApiKey]);
+
+    // Effect to fetch teams when the active API key is set
+    useEffect(() => {
+        handleLoadInitialData();
+    }, [handleLoadInitialData]);
+
+    // Effect to fetch spaces and users when a team is selected
+    useEffect(() => {
+        if (!selectedTeam || !activeClickupApiKey) return;
+        
+        const fetchTeamData = async () => {
+            setIsLoading(true);
+            setError(null);
+            try {
+                const fetchedSpaces = await clickupService.getSpaces(activeClickupApiKey, selectedTeam);
+                setSpaces(fetchedSpaces);
+
+                const teamData = teams.find(t => t.id === selectedTeam);
+                if (teamData) {
+                    const members = teamData.members
+                        .map(m => m.user)
+                        .filter(u => u.username)
+                        .sort((a, b) => a.username.localeCompare(b.username));
+                    setUsers(members);
+                }
+            } catch (e) {
+                if (e instanceof Error) setError(e.message);
+            } finally {
+                setIsLoading(false);
+            }
+        };
+
+        fetchTeamData();
+    }, [selectedTeam, activeClickupApiKey, teams]);
+    
+    // Effect to fetch folders when a space is selected
+    useEffect(() => {
+        if (!selectedSpace || !activeClickupApiKey) return;
+
+        const fetchFolders = async () => {
+            setIsLoading(true);
+            setError(null);
+            try {
+                const fetchedFolders = await clickupService.getFolders(activeClickupApiKey, selectedSpace);
+                setFolders(fetchedFolders);
+            } catch(e) {
+                if (e instanceof Error) setError(e.message);
+            } finally {
+                setIsLoading(false);
+            }
+        };
+        fetchFolders();
+    }, [selectedSpace, activeClickupApiKey]);
+
+    // Effect to fetch lists when a folder is selected
+    useEffect(() => {
+        if (!selectedFolder || !activeClickupApiKey) return;
+        
+        const fetchLists = async () => {
+            setIsLoading(true);
+            setError(null);
+            try {
+                const fetchedLists = await clickupService.getLists(activeClickupApiKey, selectedFolder);
+                setLists(fetchedLists);
+            } catch(e) {
+                if (e instanceof Error) setError(e.message);
+            } finally {
+                setIsLoading(false);
+            }
+        };
+        fetchLists();
+    }, [selectedFolder, activeClickupApiKey]);
+
+    // Event Handlers
+    const handleApiKeySave = () => {
+        localStorage.setItem('clickupApiKey', clickupApiKey);
+        localStorage.setItem('geminiApiKey', geminiApiKey);
+        if (clickupApiKey) {
+            setActiveClickupApiKey(clickupApiKey); // This will trigger the data loading effect
+        }
+    };
+
+    const handleGenerateSummary = async () => {
+        if (!selectedList) {
+            setError("Por favor, selecione uma sprint/lista.");
+            return;
+        }
+        if (!geminiApiKey) {
+            setError("Por favor, insira uma API key do Gemini.");
+            return;
+        }
+
+        setIsGenerating(true);
+        setError(null);
+        setSummary('');
+
+        try {
+            let tasks = await clickupService.getTasksForList(activeClickupApiKey, selectedList);
+
+            if (selectedUser) {
+                tasks = tasks.filter(task => 
+                    task.assignees.some(assignee => assignee.id === parseInt(selectedUser, 10))
+                );
+            }
+
+            if (tasks.length === 0) {
+                setSummary('<p class="text-gray-600">Nenhuma tarefa encontrada para os filtros selecionados.</p>');
+                return;
+            }
+
+            const tasksWithComments = await Promise.all(tasks.map(async task => {
+                const comments = await clickupService.getTaskComments(activeClickupApiKey, task.id);
+                return { ...task, comments };
+            }));
+            
+            const promptData = tasksWithComments.map(task => `
+- Título da Tarefa: "${task.name}"
+- Status: ${task.status.status}
+- Descrição: ${task.description || 'Nenhuma descrição.'}
+- Comentários: ${task.comments && task.comments.length > 0 ? task.comments.map(c => `  - ${c.user.username}: "${c.comment_text}"`).join('\n') : 'Nenhum comentário.'}`
+            ).join('\n');
+
+            const personName = selectedUser ? users.find(u => u.id.toString() === selectedUser)?.username : "a equipe";
+            const sprintName = lists.find(l => l.id === selectedList)?.name;
+            const instructionsSection = summaryInstructions ? `\nInstrução adicional do usuário para guiar o resumo: "${summaryInstructions}"\n` : '';
+
+            const finalPrompt = `
+Por favor, atue como um sistema de apoio ao Gerente de Projetos analisando o trabalho realizado.
+Com base nos seguintes dados de tarefas do ClickUp para a sprint "${sprintName}", gere um resumo conciso e informativo sobre o que ${personName} realizou.
+${instructionsSection}
+O resumo deve:
+1.  Destacar as principais realizações e tarefas concluídas.
+2.  Mencionar o progresso geral.
+3.  Se houver informações nos comentários que sugiram desafios ou bloqueios, mencione-os de forma construtiva.
+4.  Use um tom profissional e direto. Formate o resultado em markdown para melhor legibilidade, usando títulos e listas.
+
+Aqui estão os dados das tarefas:
+${promptData}
+            `;
+            
+            const generatedSummary = await generateSummary(finalPrompt, geminiApiKey);
+            setSummary(generatedSummary);
+
+        } catch (e) {
+            if (e instanceof Error) setError(e.message);
+        } finally {
+            setIsGenerating(false);
+        }
+    };
+
+    const handleDownloadDocx = () => {
+        const sprintName = lists.find(l => l.id === selectedList)?.name.replace(/[^a-z0-9]/gi, '_').toLowerCase() || 'sprint';
+        const personName = selectedUser ? users.find(u => u.id.toString() === selectedUser)?.username.replace(/[^a-z0-9]/gi, '_').toLowerCase() : 'geral';
+        const filename = `resumo_sprint_${sprintName}_${personName}.docx`;
+
+        const summaryHtml = window.marked.parse(summary);
+
+        const styledContent = `
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <meta charset="UTF-8">
+                <style>
+                    body { font-family: Arial, sans-serif; font-size: 11pt; }
+                    h1, h2, h3, h4, h5, h6 { font-weight: bold; margin-top: 12pt; margin-bottom: 6pt; }
+                    h1 { font-size: 16pt; }
+                    h2 { font-size: 14pt; }
+                    h3 { font-size: 12pt; }
+                    p { margin-bottom: 10pt; line-height: 1.5; }
+                    ul, ol { margin-bottom: 10pt; padding-left: 40px; }
+                    li { margin-bottom: 4pt; }
+                    pre, code { font-family: 'Courier New', Courier, monospace; font-size: 10pt; background-color: #f1f1f1; padding: 2px 4px; border-radius: 3px; }
+                    blockquote { border-left: 2px solid #cccccc; padding-left: 10px; margin-left: 5px; color: #555555; }
+                </style>
+            </head>
+            <body>
+                ${summaryHtml}
+            </body>
+            </html>`;
+        
+        const converted = window.htmlDocx.asBlob(styledContent);
+        window.saveAs(converted, filename);
+    };
+
+    const mappedTeams = useMemo(() => teams.map(t => ({ value: t.id, label: t.name })), [teams]);
+    const mappedUsers = useMemo(() => users.map(u => ({ value: u.id.toString(), label: u.username })), [users]);
+    const mappedSpaces = useMemo(() => spaces.map(s => ({ value: s.id, label: s.name })), [spaces]);
+    const mappedFolders = useMemo(() => folders.map(f => ({ value: f.id, label: f.name })), [folders]);
+    const mappedLists = useMemo(() => lists.map(l => ({ value: l.id, label: l.name })), [lists]);
+
+
+    return (
+        <>
+            <div className="container mx-auto p-4 md:p-8 max-w-4xl">
+                <header className="text-center mb-8">
+                    <h1 className="text-3xl md:text-4xl font-bold text-gray-900">Gerador de Resumo de Sprints</h1>
+                    <p className="text-gray-600 mt-2">Use o Gemini para criar resumos automáticos das suas tarefas do ClickUp.</p>
+                </header>
+
+                <main className="bg-white p-6 rounded-2xl shadow-lg">
+                    <div className="mb-6 border-b pb-6">
+                        <h2 className="text-xl font-semibold mb-3">1. Configuração da API</h2>
+                        <div className="space-y-4">
+                            <div>
+                                <label htmlFor="clickup-api-key" className="block text-sm font-medium text-gray-700 mb-1">ClickUp API Key</label>
+                                <input
+                                    type="password"
+                                    id="clickup-api-key"
+                                    className="w-full p-2 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                                    placeholder="Cole sua chave de API do ClickUp aqui"
+                                    value={clickupApiKey}
+                                    onChange={(e) => setClickupApiKey(e.target.value)}
+                                />
+                            </div>
+                             <div>
+                                <label htmlFor="gemini-api-key" className="block text-sm font-medium text-gray-700 mb-1">Gemini API Key</label>
+                                <input
+                                    type="password"
+                                    id="gemini-api-key"
+                                    className="w-full p-2 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                                    placeholder="Cole sua chave de API do Gemini aqui"
+                                    value={geminiApiKey}
+                                    onChange={(e) => setGeminiApiKey(e.target.value)}
+                                />
+                            </div>
+                        </div>
+                        <div className="flex items-center justify-between mt-4">
+                            <button onClick={handleApiKeySave} className="bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg hover:bg-blue-700 transition-colors shadow disabled:bg-gray-400" disabled={!clickupApiKey || isLoading}>
+                                {isLoading ? 'Carregando...' : 'Salvar e Carregar Dados'}
+                            </button>
+                            <button onClick={() => setIsHelpModalOpen(true)} className="text-sm text-blue-600 hover:underline">Precisa de ajuda para encontrar as chaves?</button>
+                        </div>
+                    </div>
+
+                    {isDataLoaded && (
+                        <div id="filters-section">
+                            <h2 className="text-xl font-semibold mb-4">2. Selecione os Filtros</h2>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <SelectInput id="teams-select" label="Time" value={selectedTeam} options={mappedTeams} placeholder="Selecione um time" onChange={e => { setSelectedTeam(e.target.value); setSelectedSpace(''); setSelectedFolder(''); setSelectedList(''); setUsers([]); setSpaces([]); setFolders([]); setLists([]); }} />
+                                <SelectInput id="users-select" label="Pessoa (Opcional)" value={selectedUser} options={mappedUsers} placeholder="Resumo geral da sprint" disabled={!selectedTeam} onChange={e => setSelectedUser(e.target.value)} />
+                                <SelectInput id="spaces-select" label="Espaço" value={selectedSpace} options={mappedSpaces} placeholder="Selecione um espaço" disabled={!selectedTeam} onChange={e => { setSelectedSpace(e.target.value); setSelectedFolder(''); setSelectedList(''); setFolders([]); setLists([]); }} />
+                                <SelectInput id="folders-select" label="Diretório" value={selectedFolder} options={mappedFolders} placeholder="Selecione um diretório" disabled={!selectedSpace} onChange={e => { setSelectedFolder(e.target.value); setSelectedList(''); setLists([]); }} />
+                                <SelectInput id="lists-select" label="Sprint / Lista" value={selectedList} options={mappedLists} placeholder="Selecione uma sprint" disabled={!selectedFolder} onChange={e => setSelectedList(e.target.value)} className="md:col-span-2" />
+                            </div>
+                            <div className="mt-4">
+                                <label htmlFor="summary-instructions" className="block text-sm font-medium text-gray-700">Instruções para o Resumo (Opcional)</label>
+                                <textarea id="summary-instructions" rows={3} className="mt-1 block w-full p-2 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-green-500" placeholder="Ex: Foque nos impedimentos e desafios." value={summaryInstructions} onChange={e => setSummaryInstructions(e.target.value)}></textarea>
+                            </div>
+                            <button id="generate-summary" className="mt-6 w-full bg-green-600 text-white font-bold py-3 px-4 rounded-lg hover:bg-green-700 transition-colors shadow-md text-lg disabled:bg-gray-400 disabled:cursor-not-allowed" disabled={!selectedList || !geminiApiKey || isGenerating} onClick={handleGenerateSummary}>
+                                {isGenerating ? 'Gerando...' : 'Gerar Resumo com Gemini'}
+                            </button>
+                        </div>
+                    )}
+
+                    <div id="result-section" className="mt-8">
+                        <div className="flex justify-between items-center border-t pt-6 mb-4">
+                            <h2 className="text-xl font-semibold">3. Resumo Gerado</h2>
+                            {summary && !isGenerating && (
+                                <button onClick={handleDownloadDocx} className="bg-indigo-600 text-white font-semibold py-2 px-4 rounded-lg hover:bg-indigo-700 transition-colors shadow">
+                                    Baixar DOCX
+                                </button>
+                            )}
+                        </div>
+                        {isGenerating && <Loader message="Gerando resumo... Isso pode levar um momento." />}
+                        {isLoading && !isGenerating && teams.length === 0 && <Loader message="Carregando dados do ClickUp..." />}
+                        {error && <div className="p-4 bg-red-100 text-red-700 border border-red-300 rounded-lg">{error}</div>}
+                        <div id="summary-output" className="p-6 bg-gray-50 border border-gray-200 rounded-lg min-h-[100px] prose prose-sm max-w-none" dangerouslySetInnerHTML={{ __html: summary ? window.marked.parse(summary) : '<p class="text-gray-500">O resumo aparecerá aqui.</p>' }}>
+                        </div>
+                    </div>
+                </main>
+            </div>
+            <HelpModal isOpen={isHelpModalOpen} onClose={() => setIsHelpModalOpen(false)} />
+        </>
+    );
+};
+
+export default App;
