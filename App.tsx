@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import type { ClickUpTeam, ClickUpUser, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask } from './types';
+import type { ClickUpTeam, ClickUpUser, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask, ChartData } from './types';
 import * as clickupService from './services/clickupService';
 import { generateSummary } from './services/geminiService';
 import HelpModal from './components/HelpModal';
 import Loader from './components/Loader';
 import SelectInput from './components/SelectInput';
+import ChartRenderer from './components/ChartRenderer';
 
 declare global {
     interface Window {
@@ -15,8 +16,11 @@ declare global {
             asBlob: (html: string) => Blob;
         };
         saveAs: (blob: Blob, filename: string) => void;
+        Chart: any;
     }
 }
+
+type SummaryContent = { type: 'text'; content: string } | { type: 'chart'; content: ChartData };
 
 const formatMilliseconds = (ms: number | undefined | null): string => {
     if (ms === undefined || ms === null || ms === 0) {
@@ -40,6 +44,39 @@ const formatDueDate = (timestamp: string | null): string => {
     if (!timestamp) return 'N/A';
     // Timestamps from ClickUp are strings of numbers (milliseconds)
     return new Date(parseInt(timestamp, 10)).toLocaleDateString('pt-BR');
+};
+
+const parseSummaryContent = (rawText: string): SummaryContent[] => {
+    if (!rawText) return [];
+    const pattern = /```gemini-chart\s*([\s\S]*?)\s*```/g;
+    const parts: SummaryContent[] = [];
+    let lastIndex = 0;
+    let match;
+
+    while ((match = pattern.exec(rawText)) !== null) {
+        // Add text before the chart block
+        if (match.index > lastIndex) {
+            parts.push({ type: 'text', content: rawText.substring(lastIndex, match.index) });
+        }
+
+        // Add the chart block
+        try {
+            const chartJson = JSON.parse(match[1]);
+            parts.push({ type: 'chart', content: chartJson as ChartData });
+        } catch (e) {
+            console.error("Failed to parse chart JSON:", e);
+            parts.push({ type: 'text', content: `[Erro ao renderizar gráfico: JSON inválido]` });
+        }
+
+        lastIndex = pattern.lastIndex;
+    }
+
+    // Add any remaining text after the last chart block
+    if (lastIndex < rawText.length) {
+        parts.push({ type: 'text', content: rawText.substring(lastIndex) });
+    }
+
+    return parts;
 };
 
 
@@ -71,6 +108,7 @@ const App: React.FC = () => {
     const [summaryInstructions, setSummaryInstructions] = useState('');
     const [summary, setSummary] = useState('');
 
+    const parsedSummary = useMemo(() => parseSummaryContent(summary), [summary]);
     const isDataLoaded = teams.length > 0;
 
     // Load API keys from localStorage on initial render
@@ -259,6 +297,25 @@ Você está analisando os dados da sprint "${sprintName}" do ClickUp para ${pers
 **Instrução Adicional do Usuário:**
 ${summaryInstructions || "Nenhuma instrução específica fornecida."}
 
+**Capacidade de Geração de Gráficos:**
+- Para visualizações de dados que agreguem valor (ex: distribuição de tarefas por status, comparação de tempo por prioridade), você PODE e DEVE inserir um gráfico.
+- Para fazer isso, insira um bloco de código formatado exatamente assim:
+\`\`\`gemini-chart
+{
+  "type": "pie",
+  "title": "Distribuição de Tarefas por Status",
+  "data": {
+    "labels": ["Concluído", "Em Andamento", "A Fazer"],
+    "datasets": [{
+      "label": "Nº de Tarefas",
+      "data": [10, 5, 2]
+    }]
+  }
+}
+\`\`\`
+- Tipos de gráficos suportados: "pie", "bar", "doughnut". Use o que for mais apropriado.
+- Os dados ("labels" e "data") devem ser derivados DIRETAMENTE dos dados das tarefas fornecidos abaixo.
+
 **Seu Resumo DEVE Conter as Seguintes Seções (use este formato exato):**
 
 **1. Resumo Executivo:**
@@ -269,16 +326,16 @@ ${summaryInstructions || "Nenhuma instrução específica fornecida."}
 
 **3. Análise de Desvios de Estimativa:**
    - Crie duas sub-listas claras:
-     - **Tarefas que Excederam o Estimado:** Identifique TODAS as tarefas onde o tempo realizado foi significativamente maior que o estimado. Para cada uma, cite o nome da tarefa, a estimativa, o tempo real e a diferença. Se os comentários ou a descrição fornecerem pistas (ex: "bloqueio", "dificuldade inesperada", "mudança de escopo"), mencione-as como possíveis causas.
-     - **Tarefas Concluídas Abaixo do Estimado:** Identifique tarefas onde o tempo realizado foi notavelmente menor. Aponte isso como um ponto de eficiência ou uma possível superestimação no planejamento.
+     - **Tarefas que Excederam o Estimado:** Identifique TODAS as tarefas onde o tempo realizado foi significativamente maior que o estimado. Para cada uma, cite o nome da tarefa, a estimativa, o tempo real e a diferença.
+     - **Tarefas Concluídas Abaixo do Estimado:** Identifique tarefas onde o tempo realizado foi notavelmente menor.
 
 **4. Pontos de Atenção e Bloqueios:**
-   - Analise os comentários e descrições em busca de palavras-chave como "bloqueio", "impedimento", "atraso", "ajuda", "dúvida". Sintetize quaisquer desafios ou problemas recorrentes que possam ter impactado o andamento das tarefas.
+   - Analise os comentários e descrições em busca de palavras-chave como "bloqueio", "impedimento", "atraso", "ajuda", "dúvida". Sintetize quaisquer desafios ou problemas recorrentes.
 
 **5. Conclusão e Recomendações:**
-   - Finalize com uma breve conclusão sobre a sprint e sugira um ou dois pontos de ação para a próxima. (Ex: "Revisar o processo de estimativa para tarefas do tipo X", "Melhorar a comunicação sobre bloqueios Y").
+   - Finalize com uma breve conclusão sobre a sprint e sugira um ou dois pontos de ação para a próxima.
 
-**Formato:** Use Markdown, com títulos (##), listas (-), e negrito (**) para clareza e legibilidade.
+**Formato:** Use Markdown, com títulos (##), listas (-), e negrito (**) para clareza.
 
 **Dados das Tarefas para Análise:**
 ---
@@ -300,7 +357,15 @@ ${promptData}
         const personName = selectedUser ? users.find(u => u.id.toString() === selectedUser)?.username.replace(/[^a-z0-9]/gi, '_').toLowerCase() : 'geral';
         const filename = `resumo_sprint_${sprintName}_${personName}.docx`;
 
-        const summaryHtml = window.marked.parse(summary);
+        const summaryHtml = parsedSummary.map(item => {
+            if (item.type === 'text') {
+                return window.marked.parse(item.content);
+            }
+            if (item.type === 'chart') {
+                return `<p style="border:1px solid #ccc; padding:10px; background-color:#f8f8f8; text-align:center;"><strong>[Gráfico: ${item.content.title}]</strong></p>`;
+            }
+            return '';
+        }).join('');
 
         const styledContent = `
             <!DOCTYPE html>
@@ -411,7 +476,20 @@ ${promptData}
                         {isGenerating && <Loader message="Gerando resumo... Isso pode levar um momento." />}
                         {isLoading && !isGenerating && teams.length === 0 && <Loader message="Carregando dados do ClickUp..." />}
                         {error && <div className="p-4 bg-red-100 text-red-700 border border-red-300 rounded-lg">{error}</div>}
-                        <div id="summary-output" className="p-6 bg-gray-50 border border-gray-200 rounded-lg min-h-[100px] prose prose-sm max-w-none" dangerouslySetInnerHTML={{ __html: summary ? window.marked.parse(summary) : '<p class="text-gray-500">O resumo aparecerá aqui.</p>' }}>
+                        <div id="summary-output" className="p-6 bg-gray-50 border border-gray-200 rounded-lg min-h-[100px]">
+                            {parsedSummary.length > 0 ? (
+                                parsedSummary.map((item, index) => {
+                                    if (item.type === 'text') {
+                                        return <div key={index} className="prose prose-sm max-w-none" dangerouslySetInnerHTML={{ __html: window.marked.parse(item.content) }} />;
+                                    }
+                                    if (item.type === 'chart') {
+                                        return <ChartRenderer key={index} chartData={item.content} />;
+                                    }
+                                    return null;
+                                })
+                            ) : (
+                                <p className="text-gray-500">O resumo aparecerá aqui.</p>
+                            )}
                         </div>
                     </div>
                 </main>

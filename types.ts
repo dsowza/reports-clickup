@@ -68,3 +68,18 @@ export interface ClickUpComment {
   user: ClickUpUser;
   date: number;
 }
+
+export interface ChartData {
+  type: 'bar' | 'pie' | 'doughnut' | 'line';
+  title: string;
+  data: {
+    labels: string[];
+    datasets: {
+      label: string;
+      data: number[];
+      backgroundColor?: string[];
+      borderColor?: string[];
+      borderWidth?: number;
+    }[];
+  };
+}
