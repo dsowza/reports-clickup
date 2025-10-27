@@ -37,16 +37,35 @@ const ChartRenderer: React.FC<ChartRendererProps> = ({ chartData }) => {
                 'rgba(199, 199, 199, 0.8)',
             ],
             bar: 'rgba(54, 162, 235, 0.6)',
+            line: 'rgba(75, 192, 192, 0.2)', // Area under line
+            lineBorder: 'rgba(75, 192, 192, 1)', // The line itself
         };
 
         const enhancedData = {
             ...chartData.data,
-            datasets: chartData.data.datasets.map(dataset => ({
-                ...dataset,
-                backgroundColor: dataset.backgroundColor || (chartData.type === 'pie' || chartData.type === 'doughnut' ? chartColors.pie : chartColors.bar),
-                borderColor: dataset.borderColor || '#ffffff',
-                borderWidth: dataset.borderWidth || 1,
-            }))
+            datasets: chartData.data.datasets.map(dataset => {
+                const newDataset = { ...dataset };
+
+                if (chartData.type === 'pie' || chartData.type === 'doughnut') {
+                    newDataset.backgroundColor = newDataset.backgroundColor || chartColors.pie;
+                    newDataset.borderColor = newDataset.borderColor || '#ffffff';
+                    newDataset.borderWidth = newDataset.borderWidth ?? 1;
+                } else if (chartData.type === 'line') {
+                    newDataset.backgroundColor = newDataset.backgroundColor || chartColors.line;
+                    newDataset.borderColor = newDataset.borderColor || chartColors.lineBorder;
+                    newDataset.borderWidth = newDataset.borderWidth ?? 2;
+                    // @ts-ignore
+                    newDataset.fill = newDataset.fill ?? true;
+                    // @ts-ignore
+                    newDataset.tension = newDataset.tension ?? 0.1;
+                } else { // bar and others
+                    newDataset.backgroundColor = newDataset.backgroundColor || chartColors.bar;
+                    newDataset.borderColor = newDataset.borderColor || '#ffffff';
+                    newDataset.borderWidth = newDataset.borderWidth ?? 1;
+                }
+                
+                return newDataset;
+            })
         };
         
         const chartOptions = {

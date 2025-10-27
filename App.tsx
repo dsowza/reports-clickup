@@ -40,7 +40,7 @@ const formatMilliseconds = (ms: number | undefined | null): string => {
     return result.trim() || '0m';
 };
 
-const formatDueDate = (timestamp: string | null): string => {
+const formatDate = (timestamp: string | null): string => {
     if (!timestamp) return 'N/A';
     // Timestamps from ClickUp are strings of numbers (milliseconds)
     return new Date(parseInt(timestamp, 10)).toLocaleDateString('pt-BR');
@@ -107,9 +107,19 @@ const App: React.FC = () => {
     // Summary State
     const [summaryInstructions, setSummaryInstructions] = useState('');
     const [summary, setSummary] = useState('');
+    const [selectedCharts, setSelectedCharts] = useState<string[]>(['status_distribution']);
+    const [customChartRequest, setCustomChartRequest] = useState('');
 
     const parsedSummary = useMemo(() => parseSummaryContent(summary), [summary]);
     const isDataLoaded = teams.length > 0;
+
+    const chartOptions = useMemo(() => [
+        { id: 'status_distribution', label: 'Distribuição de Tarefas por Status' },
+        { id: 'assignee_performance', label: 'Desempenho por Responsável' },
+        { id: 'estimated_vs_spent', label: 'Comparativo de Tempo Estimado vs. Realizado' },
+        { id: 'burndown', label: 'Gráfico de Burndown da Sprint' },
+        { id: 'burnup', label: 'Gráfico de Burnup da Sprint' },
+    ], []);
 
     // Load API keys from localStorage on initial render
     useEffect(() => {
@@ -232,6 +242,13 @@ const App: React.FC = () => {
             setActiveClickupApiKey(clickupApiKey); // This will trigger the data loading effect
         }
     };
+    
+    const handleChartSelectionChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+        const { id, checked } = e.target;
+        setSelectedCharts(prev =>
+            checked ? [...prev, id] : prev.filter(chartId => chartId !== id)
+        );
+    }, []);
 
     const handleGenerateSummary = async () => {
         if (!selectedList) {
@@ -269,20 +286,81 @@ const App: React.FC = () => {
                 return { ...task, comments };
             }));
             
-            const promptData = tasksWithComments.map(task => `
+            const promptData = tasksWithComments.map(task => {
+                const assignees = task.assignees.map(a => a.username).join(', ') || 'Ninguém';
+                return `
 - Título da Tarefa: "${task.name}"
 - Status: ${task.status.status}
+- Responsáveis: ${assignees}
 - Prioridade: ${task.priority ? task.priority.priority : 'Nenhuma'}
-- Data de Entrega: ${formatDueDate(task.due_date)}
+- Data de Início: ${formatDate(task.start_date)}
+- Data de Entrega: ${formatDate(task.due_date)}
+- Data de Conclusão: ${formatDate(task.date_closed)}
+- Data da Última Atualização: ${formatDate(task.date_updated)}
 - Tempo Estimado: ${formatMilliseconds(task.time_estimate)}
 - Tempo Realizado: ${formatMilliseconds(task.time_spent)}
 - Descrição: ${task.description || 'Nenhuma descrição.'}
 - Comentários: ${task.comments && task.comments.length > 0 ? task.comments.map(c => `  - ${c.user.username}: "${c.comment_text}"`).join('\n') : 'Nenhum comentário.'}
 - Link: ${task.url}`
-            ).join('\n\n');
+            }).join('\n\n');
 
             const personName = selectedUser ? users.find(u => u.id.toString() === selectedUser)?.username : "a equipe";
             const sprintName = lists.find(l => l.id === selectedList)?.name;
+
+            const sprintDates = tasks.reduce((acc, task) => {
+                const start = task.start_date ? parseInt(task.start_date, 10) : null;
+                const due = task.due_date ? parseInt(task.due_date, 10) : null;
+                if (start && (start < acc.minStart || acc.minStart === 0)) acc.minStart = start;
+                if (due && (due > acc.maxDue || acc.maxDue === 0)) acc.maxDue = due;
+                return acc;
+            }, { minStart: 0, maxDue: 0 });
+
+            const sprintStartDate = sprintDates.minStart ? new Date(sprintDates.minStart).toLocaleDateString('pt-BR') : "Não definida";
+            const sprintEndDate = sprintDates.maxDue ? new Date(sprintDates.maxDue).toLocaleDateString('pt-BR') : "Não definida";
+
+            let chartInstructions = '';
+            if (selectedCharts.length > 0 || customChartRequest) {
+                chartInstructions = `
+**Capacidade de Geração de Gráficos:**
+- Para visualizações de dados que agreguem valor, você PODE e DEVE inserir um ou mais gráficos com base nas solicitações abaixo.
+- Para fazer isso, insira um bloco de código formatado exatamente assim:
+\`\`\`gemini-chart
+{
+  "type": "pie",
+  "title": "Título do Gráfico",
+  "data": {
+    "labels": ["Label 1", "Label 2"],
+    "datasets": [{
+      "label": "Legenda do Dataset",
+      "data": [10, 20]
+    }]
+  }
+}
+\`\`\`
+- Tipos de gráficos suportados: "pie", "bar", "doughnut", "line". Use o que for mais apropriado para os dados.
+- Os dados ("labels" e "data") devem ser derivados DIRETAMENTE dos dados das tarefas fornecidos.
+- Gere os seguintes gráficos solicitados:
+${selectedCharts.map(chartId => `- ${chartOptions.find(opt => opt.id === chartId)?.label || ''}`).join('\n')}
+${customChartRequest ? `- Gráfico personalizado: "${customChartRequest}"` : ''}
+
+**Instruções Específicas para Gráficos:**
+- **Gráfico de Burndown:** Se solicitado, crie um gráfico de *linha*.
+  - Eixo X: Deve representar os dias da sprint (de ${sprintStartDate} a ${sprintEndDate}).
+  - Eixo Y: Deve representar a *quantidade de tarefas restantes*.
+  - **Lógica de Conclusão:** Para determinar a data em que uma tarefa foi concluída, siga esta regra:
+    1. Use a "Data de Conclusão", se disponível. É a informação mais confiável.
+    2. Se a "Data de Conclusão" for 'N/A', mas o "Status" da tarefa indicar que ela está finalizada (ex: 'Concluído', 'Done', 'Feito', 'Closed'), use a "Data da Última Atualização" como a data de conclusão.
+  - **Cálculo do Gráfico:** Comece com o número total de tarefas. Para cada dia da sprint, subtraia o número acumulado de tarefas concluídas *até aquele dia*, usando a lógica acima. A linha deve tender a zero.
+
+- **Gráfico de Burnup:** Se solicitado, crie um gráfico de *linha* com *dois* datasets.
+  - Eixo X: Deve representar os dias da sprint (de ${sprintStartDate} a ${sprintEndDate}).
+  - Eixo Y: Deve representar a *quantidade de tarefas*.
+  - **Dataset 1 (Trabalho Concluído):** Uma linha que mostra o *número acumulado de tarefas concluídas* ao longo do tempo. Para cada dia, some o total de tarefas concluídas até aquela data, usando a mesma lógica de data de conclusão do Burndown (priorize "Data de Conclusão", depois "Data da Última Atualização" para status finalizados). A linha deve subir.
+  - **Dataset 2 (Escopo Total):** Uma linha horizontal representando o *número total de tarefas* na sprint.
+
+- **Desempenho por Responsável:** Se solicitado, crie um gráfico de *barras*. Agrupe as tarefas por cada pessoa na lista de "Responsáveis". Idealmente, crie um gráfico de barras agrupadas mostrando o total de "Tempo Estimado" vs. o total de "Tempo Realizado" para cada responsável, pois isso mede o desempenho de forma mais eficaz. Se não for possível, mostre apenas o número total de tarefas por pessoa.
+`;
+            }
             
             const finalPrompt = `
 **Análise Crítica de Desempenho de Sprint para Gerente de Projetos**
@@ -291,30 +369,14 @@ const App: React.FC = () => {
 Você está analisando os dados da sprint "${sprintName}" do ClickUp para ${personName}. Seu objetivo é fornecer um resumo gerencial que vá além da simples listagem de tarefas, focando criticamente na eficiência, precisão do planejamento e identificação de gargalos.
 
 **Métricas Globais da Sprint:**
+- **Período da Sprint (inferido):** De ${sprintStartDate} a ${sprintEndDate}
 - **Tempo Total Estimado:** ${formatMilliseconds(totalTimeEstimate)}
 - **Tempo Total Realizado:** ${formatMilliseconds(totalTimeSpent)}
 
 **Instrução Adicional do Usuário:**
 ${summaryInstructions || "Nenhuma instrução específica fornecida."}
 
-**Capacidade de Geração de Gráficos:**
-- Para visualizações de dados que agreguem valor (ex: distribuição de tarefas por status, comparação de tempo por prioridade), você PODE e DEVE inserir um gráfico.
-- Para fazer isso, insira um bloco de código formatado exatamente assim:
-\`\`\`gemini-chart
-{
-  "type": "pie",
-  "title": "Distribuição de Tarefas por Status",
-  "data": {
-    "labels": ["Concluído", "Em Andamento", "A Fazer"],
-    "datasets": [{
-      "label": "Nº de Tarefas",
-      "data": [10, 5, 2]
-    }]
-  }
-}
-\`\`\`
-- Tipos de gráficos suportados: "pie", "bar", "doughnut". Use o que for mais apropriado.
-- Os dados ("labels" e "data") devem ser derivados DIRETAMENTE dos dados das tarefas fornecidos abaixo.
+${chartInstructions}
 
 **Seu Resumo DEVE Conter as Seguintes Seções (use este formato exato):**
 
@@ -445,28 +507,61 @@ ${promptData}
                     </div>
 
                     {isDataLoaded && (
-                        <div id="filters-section">
-                            <h2 className="text-xl font-semibold mb-4">2. Selecione os Filtros</h2>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <SelectInput id="teams-select" label="Time" value={selectedTeam} options={mappedTeams} placeholder="Selecione um time" onChange={e => { setSelectedTeam(e.target.value); setSelectedSpace(''); setSelectedFolder(''); setSelectedList(''); setUsers([]); setSpaces([]); setFolders([]); setLists([]); }} />
-                                <SelectInput id="users-select" label="Pessoa (Opcional)" value={selectedUser} options={mappedUsers} placeholder="Resumo geral da sprint" disabled={!selectedTeam} onChange={e => setSelectedUser(e.target.value)} />
-                                <SelectInput id="spaces-select" label="Espaço" value={selectedSpace} options={mappedSpaces} placeholder="Selecione um espaço" disabled={!selectedTeam} onChange={e => { setSelectedSpace(e.target.value); setSelectedFolder(''); setSelectedList(''); setFolders([]); setLists([]); }} />
-                                <SelectInput id="folders-select" label="Diretório" value={selectedFolder} options={mappedFolders} placeholder="Selecione um diretório" disabled={!selectedSpace} onChange={e => { setSelectedFolder(e.target.value); setSelectedList(''); setLists([]); }} />
-                                <SelectInput id="lists-select" label="Sprint / Lista" value={selectedList} options={mappedLists} placeholder="Selecione uma sprint" disabled={!selectedFolder} onChange={e => setSelectedList(e.target.value)} className="md:col-span-2" />
+                        <>
+                            <div id="filters-section" className="mb-6">
+                                <h2 className="text-xl font-semibold mb-4">2. Selecione os Filtros</h2>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <SelectInput id="teams-select" label="Time" value={selectedTeam} options={mappedTeams} placeholder="Selecione um time" onChange={e => { setSelectedTeam(e.target.value); setSelectedSpace(''); setSelectedFolder(''); setSelectedList(''); setUsers([]); setSpaces([]); setFolders([]); setLists([]); }} />
+                                    <SelectInput id="users-select" label="Pessoa (Opcional)" value={selectedUser} options={mappedUsers} placeholder="Resumo geral da sprint" disabled={!selectedTeam} onChange={e => setSelectedUser(e.target.value)} />
+                                    <SelectInput id="spaces-select" label="Espaço" value={selectedSpace} options={mappedSpaces} placeholder="Selecione um espaço" disabled={!selectedTeam} onChange={e => { setSelectedSpace(e.target.value); setSelectedFolder(''); setSelectedList(''); setFolders([]); setLists([]); }} />
+                                    <SelectInput id="folders-select" label="Diretório" value={selectedFolder} options={mappedFolders} placeholder="Selecione um diretório" disabled={!selectedSpace} onChange={e => { setSelectedFolder(e.target.value); setSelectedList(''); setLists([]); }} />
+                                    <SelectInput id="lists-select" label="Sprint / Lista" value={selectedList} options={mappedLists} placeholder="Selecione uma sprint" disabled={!selectedFolder} onChange={e => setSelectedList(e.target.value)} className="md:col-span-2" />
+                                </div>
                             </div>
-                            <div className="mt-4">
-                                <label htmlFor="summary-instructions" className="block text-sm font-medium text-gray-700">Instruções para o Resumo (Opcional)</label>
-                                <textarea id="summary-instructions" rows={3} className="mt-1 block w-full p-2 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-green-500" placeholder="Ex: Foque nos impedimentos e desafios." value={summaryInstructions} onChange={e => setSummaryInstructions(e.target.value)}></textarea>
+                            
+                            <div id="options-section" className="border-t pt-6">
+                                <h2 className="text-xl font-semibold mb-4">3. Opções do Resumo</h2>
+                                <div className="space-y-4">
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700">Gráficos Pré-definidos</label>
+                                        <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
+                                            {chartOptions.map(option => (
+                                                <div key={option.id} className="flex items-center">
+                                                    <input
+                                                        type="checkbox"
+                                                        id={option.id}
+                                                        checked={selectedCharts.includes(option.id)}
+                                                        onChange={handleChartSelectionChange}
+                                                        className="h-4 w-4 text-green-600 border-gray-300 rounded focus:ring-green-500"
+                                                    />
+                                                    <label htmlFor={option.id} className="ml-2 block text-sm text-gray-900">{option.label}</label>
+                                                </div>
+                                            ))}
+                                        </div>
+                                        <p className="text-xs text-gray-500 mt-2">
+                                            <strong>Nota:</strong> Para maior precisão nos gráficos de Burndown/Burnup, configure seus status de conclusão (ex: "Done") como um tipo de status "Closed" no ClickUp. Isso garante que a data de conclusão seja registrada corretamente.
+                                        </p>
+                                    </div>
+                                    <div>
+                                        <label htmlFor="custom-chart-request" className="block text-sm font-medium text-gray-700">Descreva um Gráfico Personalizado (Opcional)</label>
+                                        <textarea id="custom-chart-request" rows={2} className="mt-1 block w-full p-2 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-green-500" placeholder="Ex: Gráfico de pizza mostrando tarefas por prioridade." value={customChartRequest} onChange={e => setCustomChartRequest(e.target.value)}></textarea>
+                                    </div>
+                                     <div>
+                                        <label htmlFor="summary-instructions" className="block text-sm font-medium text-gray-700">Instruções Adicionais para o Resumo (Opcional)</label>
+                                        <textarea id="summary-instructions" rows={2} className="mt-1 block w-full p-2 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-green-500" placeholder="Ex: Foque nos impedimentos e desafios." value={summaryInstructions} onChange={e => setSummaryInstructions(e.target.value)}></textarea>
+                                    </div>
+                                </div>
                             </div>
+
                             <button id="generate-summary" className="mt-6 w-full bg-green-600 text-white font-bold py-3 px-4 rounded-lg hover:bg-green-700 transition-colors shadow-md text-lg disabled:bg-gray-400 disabled:cursor-not-allowed" disabled={!selectedList || !geminiApiKey || isGenerating} onClick={handleGenerateSummary}>
                                 {isGenerating ? 'Gerando...' : 'Gerar Resumo com Gemini'}
                             </button>
-                        </div>
+                        </>
                     )}
 
                     <div id="result-section" className="mt-8">
                         <div className="flex justify-between items-center border-t pt-6 mb-4">
-                            <h2 className="text-xl font-semibold">3. Resumo Gerado</h2>
+                            <h2 className="text-xl font-semibold">4. Resumo Gerado</h2>
                             {summary && !isGenerating && (
                                 <button onClick={handleDownloadDocx} className="bg-indigo-600 text-white font-semibold py-2 px-4 rounded-lg hover:bg-indigo-700 transition-colors shadow">
                                     Baixar DOCX

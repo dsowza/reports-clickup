@@ -1,3 +1,4 @@
+
 export interface ClickUpUser {
   id: number;
   username: string;
@@ -58,7 +59,10 @@ export interface ClickUpTask {
   time_estimate?: number;
   time_spent?: number;
   priority: ClickUpPriority | null;
+  start_date: string | null;
   due_date: string | null;
+  date_updated: string | null;
+  date_closed: string | null;
   url: string;
 }
 
@@ -77,8 +81,10 @@ export interface ChartData {
     datasets: {
       label: string;
       data: number[];
-      backgroundColor?: string[];
-      borderColor?: string[];
+      // FIX: Allow string or string array for backgroundColor and borderColor to match Chart.js types
+      // and resolve type errors in ChartRenderer.tsx.
+      backgroundColor?: string | string[];
+      borderColor?: string | string[];
       borderWidth?: number;
     }[];
   };
