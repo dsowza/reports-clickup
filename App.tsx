@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import type { ClickUpTeam, ClickUpUser, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask, ChartData } from './types';
 import * as clickupService from './services/clickupService';
@@ -316,17 +315,15 @@ const App: React.FC = () => {
                 return;
             }
 
-            setLoaderMessage(`Buscando detalhes (histórico e comentários) de ${tasks.length} tarefas... Isso pode demorar.`);
+            setLoaderMessage(`Buscando comentários de ${tasks.length} tarefas...`);
             const tasksWithDetails = await Promise.all(tasks.map(async (task) => {
-                const comments = await clickupService.getTaskComments(activeClickupApiKey, task.id);
-                const history = await clickupService.getTaskHistory(activeClickupApiKey, task.id);
-
-                const startHistoryItem = history
-                    .sort((a, b) => parseInt(a.date, 10) - parseInt(b.date, 10))
-                    .find(h => h.before?.type === 'open' && h.after?.type !== 'open');
-                const actualStartDate = startHistoryItem ? startHistoryItem.date : null;
-
-                return { ...task, comments, actualStartDate };
+                let comments = [];
+                try {
+                    comments = await clickupService.getTaskComments(activeClickupApiKey, task.id);
+                } catch (e) {
+                    console.warn(`Não foi possível buscar os comentários para a tarefa ${task.id}:`, e);
+                }
+                return { ...task, comments };
             }));
 
             setLoaderMessage("Analisando dados e gerando resumo com a IA...");
@@ -335,8 +332,12 @@ const App: React.FC = () => {
 
             const tasksWithDueDate = tasks.filter(task => task.due_date);
             const tasksDeliveredOnTime = tasksWithDueDate.filter(task => {
-                if (!task.date_closed || !task.due_date) return false;
-                return parseInt(task.date_closed, 10) <= parseInt(task.due_date, 10);
+                const completionTimestamp = Math.max(
+                    parseInt(task.date_closed || '0', 10),
+                    parseInt(task.date_done || '0', 10)
+                );
+                if (completionTimestamp === 0 || !task.due_date) return false;
+                return completionTimestamp <= parseInt(task.due_date, 10);
             }).length;
 
             const deliveryOnTimeRate = tasksWithDueDate.length > 0
@@ -348,15 +349,20 @@ const App: React.FC = () => {
             
             const promptData = tasksWithDetails.map(task => {
                 const assignees = task.assignees.map(a => a.username).join(', ') || 'Ninguém';
+                const completionTimestamp = Math.max(
+                    parseInt(task.date_closed || '0', 10),
+                    parseInt(task.date_done || '0', 10)
+                );
+                const realCompletionDate = completionTimestamp > 0 ? formatDate(completionTimestamp.toString()) : 'N/A';
+
                 return `
 - Título da Tarefa: "${task.name}"
 - Status: ${task.status.status}
 - Responsáveis: ${assignees}
 - Prioridade: ${task.priority ? task.priority.priority : 'Nenhuma'}
 - Data de Início (Planejada): ${formatDate(task.start_date)}
-- Data de Início (Real): ${formatDate(task.actualStartDate)}
 - Data de Entrega (Planejada): ${formatDate(task.due_date)}
-- Data de Conclusão (Real): ${formatDate(task.date_closed)}
+- Data de Conclusão (Real): ${realCompletionDate}
 - Data da Última Atualização: ${formatDate(task.date_updated)}
 - Tempo Estimado: ${formatMilliseconds(task.time_estimate)}
 - Tempo Realizado: ${formatMilliseconds(task.time_spent)}
@@ -423,7 +429,7 @@ ${chartInstructions}
 
 **1. Resumo Executivo (foco em ${profileLabel}):**
    - Inicie com uma avaliação geral da sprint.
-   - Analise se as tarefas foram iniciadas ("Data de Início (Real)") e concluídas ("Data de Conclusão (Real)") dentro do período planejado da sprint.
+   - Analise se as tarefas foram concluídas ("Data de Conclusão (Real)") dentro do período planejado da sprint. Use a "Data de Início (Planejada)" para contextualizar quando o trabalho deveria ter começado.
    - Compare o tempo estimado vs. realizado e comente sobre a taxa de entrega no prazo, comparando a "Data de Conclusão (Real)" com a "Data de Entrega (Planejada)".
 
 **2. Análise de Tarefas (Bugs de Cliente vs. Bugs Internos/Fixes):**

@@ -1,4 +1,3 @@
-
 export interface ClickUpUser {
   id: number;
   username: string;
@@ -63,6 +62,7 @@ export interface ClickUpTask {
   due_date: string | null;
   date_updated: string | null;
   date_closed: string | null;
+  date_done?: string | null;
   url: string;
 }
 
@@ -71,23 +71,6 @@ export interface ClickUpComment {
   comment_text: string;
   user: ClickUpUser;
   date: number;
-}
-
-export interface ClickUpHistoryStatus {
-    status: string;
-    color: string;
-    type: 'open' | 'custom' | 'closed';
-}
-
-export interface ClickUpTaskHistoryItem {
-    id: string;
-    type: number;
-    date: string; // timestamp string
-    field: string;
-    parent_id: string;
-    before: ClickUpHistoryStatus | any;
-    after: ClickUpHistoryStatus | any;
-    user: ClickUpUser;
 }
 
 
