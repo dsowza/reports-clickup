@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import saveAs from 'file-saver';
 import type { ClickUpTeam, ClickUpUser, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask, ChartData, ClickUpCustomTaskType } from './types';
 import * as clickupService from './services/clickupService';
 import { generateSummary } from './services/geminiService';
@@ -15,7 +16,6 @@ declare global {
         htmlDocx: {
             asBlob: (html: string) => Blob;
         };
-        saveAs: (blob: Blob, filename: string) => void;
         Chart: any;
     }
 }
@@ -556,7 +556,7 @@ ${promptData}
             </html>`;
         
         const converted = window.htmlDocx.asBlob(styledContent);
-        window.saveAs(converted, filename);
+        saveAs(converted, filename);
     };
 
     const mappedTeams = useMemo(() => teams.map(t => ({ value: t.id, label: t.name })), [teams]);
