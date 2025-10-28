@@ -73,6 +73,24 @@ export interface ClickUpComment {
   date: number;
 }
 
+export interface ClickUpHistoryStatus {
+    status: string;
+    color: string;
+    type: 'open' | 'custom' | 'closed';
+}
+
+export interface ClickUpTaskHistoryItem {
+    id: string;
+    type: number;
+    date: string; // timestamp string
+    field: string;
+    parent_id: string;
+    before: ClickUpHistoryStatus | any;
+    after: ClickUpHistoryStatus | any;
+    user: ClickUpUser;
+}
+
+
 export interface ChartData {
   type: 'bar' | 'pie' | 'doughnut' | 'line';
   title: string;

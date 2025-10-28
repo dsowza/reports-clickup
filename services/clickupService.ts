@@ -1,5 +1,5 @@
 
-import type { ClickUpTeam, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask, ClickUpComment } from '../types';
+import type { ClickUpTeam, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask, ClickUpComment, ClickUpTaskHistoryItem } from '../types';
 
 const CLICKUP_API_BASE = 'https://api.clickup.com/api/v2';
 
@@ -58,4 +58,10 @@ export const getTasksForList = async (apiKey: string, listId: string): Promise<C
 export const getTaskComments = async (apiKey: string, taskId: string): Promise<ClickUpComment[]> => {
     const data = await fetchClickUp<{ comments: ClickUpComment[] }>(`/task/${taskId}/comment`, apiKey);
     return data.comments;
+};
+
+export const getTaskHistory = async (apiKey: string, taskId: string): Promise<ClickUpTaskHistoryItem[]> => {
+    const data = await fetchClickUp<{ history: ClickUpTaskHistoryItem[] }>(`/task/${taskId}/history`, apiKey);
+    // Filter for status changes only, as they are relevant for start/end date analysis
+    return data.history.filter(item => item.field === 'status');
 };

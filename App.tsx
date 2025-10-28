@@ -1,3 +1,4 @@
+
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import type { ClickUpTeam, ClickUpUser, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask, ChartData } from './types';
 import * as clickupService from './services/clickupService';
@@ -110,6 +111,7 @@ const App: React.FC = () => {
     const [geminiApiKey, setGeminiApiKey] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const [isGenerating, setIsGenerating] = useState(false);
+    const [loaderMessage, setLoaderMessage] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
 
@@ -169,6 +171,7 @@ const App: React.FC = () => {
         
         setError(null);
         setIsLoading(true);
+        setLoaderMessage("Carregando dados do ClickUp...");
         setTeams([]);
         // Reset all selections and data
         setSelectedTeam('');
@@ -203,6 +206,7 @@ const App: React.FC = () => {
         
         const fetchTeamData = async () => {
             setIsLoading(true);
+            setLoaderMessage("Carregando espaços e usuários...");
             setError(null);
             try {
                 const fetchedSpaces = await clickupService.getSpaces(activeClickupApiKey, selectedTeam);
@@ -232,6 +236,7 @@ const App: React.FC = () => {
 
         const fetchFolders = async () => {
             setIsLoading(true);
+            setLoaderMessage("Carregando diretórios...");
             setError(null);
             try {
                 const fetchedFolders = await clickupService.getFolders(activeClickupApiKey, selectedSpace);
@@ -251,6 +256,7 @@ const App: React.FC = () => {
         
         const fetchLists = async () => {
             setIsLoading(true);
+            setLoaderMessage("Carregando listas/sprints...");
             setError(null);
             try {
                 const fetchedLists = await clickupService.getLists(activeClickupApiKey, selectedFolder);
@@ -295,6 +301,7 @@ const App: React.FC = () => {
         setSummary('');
 
         try {
+            setLoaderMessage("Buscando tarefas da sprint...");
             let tasks = await clickupService.getTasksForList(activeClickupApiKey, selectedList);
 
             if (selectedUser) {
@@ -305,9 +312,24 @@ const App: React.FC = () => {
 
             if (tasks.length === 0) {
                 setSummary('<p class="text-gray-600">Nenhuma tarefa encontrada para os filtros selecionados.</p>');
+                setIsGenerating(false);
                 return;
             }
 
+            setLoaderMessage(`Buscando detalhes (histórico e comentários) de ${tasks.length} tarefas... Isso pode demorar.`);
+            const tasksWithDetails = await Promise.all(tasks.map(async (task) => {
+                const comments = await clickupService.getTaskComments(activeClickupApiKey, task.id);
+                const history = await clickupService.getTaskHistory(activeClickupApiKey, task.id);
+
+                const startHistoryItem = history
+                    .sort((a, b) => parseInt(a.date, 10) - parseInt(b.date, 10))
+                    .find(h => h.before?.type === 'open' && h.after?.type !== 'open');
+                const actualStartDate = startHistoryItem ? startHistoryItem.date : null;
+
+                return { ...task, comments, actualStartDate };
+            }));
+
+            setLoaderMessage("Analisando dados e gerando resumo com a IA...");
             const totalTimeEstimate = tasks.reduce((acc, task) => acc + (task.time_estimate || 0), 0);
             const totalTimeSpent = tasks.reduce((acc, task) => acc + (task.time_spent || 0), 0);
 
@@ -323,23 +345,18 @@ const App: React.FC = () => {
             const onTimeMetricString = tasksWithDueDate.length > 0
                 ? `${deliveryOnTimeRate}% (${tasksDeliveredOnTime} de ${tasksWithDueDate.length} tarefas com data de entrega)`
                 : "N/A (nenhuma tarefa com data de entrega)";
-
-
-            const tasksWithComments = await Promise.all(tasks.map(async task => {
-                const comments = await clickupService.getTaskComments(activeClickupApiKey, task.id);
-                return { ...task, comments };
-            }));
             
-            const promptData = tasksWithComments.map(task => {
+            const promptData = tasksWithDetails.map(task => {
                 const assignees = task.assignees.map(a => a.username).join(', ') || 'Ninguém';
                 return `
 - Título da Tarefa: "${task.name}"
 - Status: ${task.status.status}
 - Responsáveis: ${assignees}
 - Prioridade: ${task.priority ? task.priority.priority : 'Nenhuma'}
-- Data de Início: ${formatDate(task.start_date)}
-- Data de Entrega: ${formatDate(task.due_date)}
-- Data de Conclusão: ${formatDate(task.date_closed)}
+- Data de Início (Planejada): ${formatDate(task.start_date)}
+- Data de Início (Real): ${formatDate(task.actualStartDate)}
+- Data de Entrega (Planejada): ${formatDate(task.due_date)}
+- Data de Conclusão (Real): ${formatDate(task.date_closed)}
 - Data da Última Atualização: ${formatDate(task.date_updated)}
 - Tempo Estimado: ${formatMilliseconds(task.time_estimate)}
 - Tempo Realizado: ${formatMilliseconds(task.time_spent)}
@@ -373,7 +390,7 @@ ${selectedCharts.map(chartId => `- ${chartOptions.find(opt => opt.id === chartId
 ${customChartRequest ? `- Gráfico personalizado: "${customChartRequest}"` : ''}
 
 **Instruções Específicas para Gráficos:**
-- **Burndown/Burnup:** Use a "Data de Conclusão" ou "Data da Última Atualização" (para status 'Done', 'Closed', etc.) para calcular o progresso diário entre ${sprintStartDate} e ${sprintEndDate}.
+- **Burndown/Burnup:** Use a "Data de Conclusão (Real)" ou "Data da Última Atualização" (para status 'Done', 'Closed', etc.) para calcular o progresso diário entre ${sprintStartDate} e ${sprintEndDate}.
 - **Desempenho por Responsável:** Crie um gráfico de barras agrupadas mostrando "Tempo Estimado" vs. "Tempo Realizado" para cada responsável.
 `;
             }
@@ -392,7 +409,7 @@ Você está analisando os dados da sprint "${sprintName}" do ClickUp ${userPersp
 **Seu Objetivo Principal:** ${profileInstruction}
 
 **Métricas Chave da Sprint:**
-- **Período da Sprint (inferido):** De ${sprintStartDate} a ${sprintEndDate}
+- **Período da Sprint (planejado):** De ${sprintStartDate} a ${sprintEndDate}
 - **Tempo Total Estimado:** ${formatMilliseconds(totalTimeEstimate)}
 - **Tempo Total Realizado:** ${formatMilliseconds(totalTimeSpent)}
 - **Taxa de Entrega no Prazo:** ${onTimeMetricString}
@@ -405,7 +422,9 @@ ${chartInstructions}
 **Seu Resumo DEVE Conter as Seguintes Análises (adapte a profundidade e o foco ao perfil solicitado):**
 
 **1. Resumo Executivo (foco em ${profileLabel}):**
-   - Inicie com uma avaliação geral da sprint, alinhada com o objetivo do perfil. Compare o tempo estimado vs. realizado e comente sobre a taxa de entrega no prazo.
+   - Inicie com uma avaliação geral da sprint.
+   - Analise se as tarefas foram iniciadas ("Data de Início (Real)") e concluídas ("Data de Conclusão (Real)") dentro do período planejado da sprint.
+   - Compare o tempo estimado vs. realizado e comente sobre a taxa de entrega no prazo, comparando a "Data de Conclusão (Real)" com a "Data de Entrega (Planejada)".
 
 **2. Análise de Tarefas (Bugs de Cliente vs. Bugs Internos/Fixes):**
    - Analise os títulos e descrições das tarefas. Classifique e conte:
@@ -416,7 +435,8 @@ ${chartInstructions}
 **3. Entregas e Destaques:**
    - Liste as realizações mais importantes da sprint, considerando a perspectiva do perfil (valor de negócio para Delivery Lead, solução técnica para Tech Lead, etc.).
 
-**4. Análise de Desempenho e Desvios de Estimativa:**
+**4. Análise de Desempenho e Desvios (Planejado vs. Real):**
+   - Identifique TODAS as tarefas entregues fora do prazo, comparando a "Data de Conclusão (Real)" com a "Data de Entrega (Planejada)".
    - Crie duas sub-listas claras:
      - **Tarefas que Excederam o Estimado:** Identifique TODAS as tarefas onde o tempo realizado foi maior que o estimado.
      - **Tarefas Concluídas Abaixo do Estimado:** Identifique tarefas onde o tempo realizado foi menor.
@@ -537,7 +557,10 @@ ${promptData}
                         </div>
                     </div>
 
-                    {isDataLoaded && (
+                    {isLoading && <Loader message={loaderMessage} />}
+                    {error && <div className="p-4 my-4 bg-red-100 text-red-700 border border-red-300 rounded-lg">{error}</div>}
+
+                    {isDataLoaded && !isLoading && (
                         <>
                             <div id="filters-section" className="mb-6">
                                 <h2 className="text-xl font-semibold mb-4">2. Selecione os Filtros</h2>
@@ -609,9 +632,8 @@ ${promptData}
                                 </button>
                             )}
                         </div>
-                        {isGenerating && <Loader message="Gerando resumo... Isso pode levar um momento." />}
-                        {isLoading && !isGenerating && teams.length === 0 && <Loader message="Carregando dados do ClickUp..." />}
-                        {error && <div className="p-4 bg-red-100 text-red-700 border border-red-300 rounded-lg">{error}</div>}
+                        {isGenerating && <Loader message={loaderMessage} />}
+                        
                         <div id="summary-output" className="p-6 bg-gray-50 border border-gray-200 rounded-lg min-h-[100px]">
                             {parsedSummary.length > 0 ? (
                                 parsedSummary.map((item, index) => {
@@ -624,7 +646,7 @@ ${promptData}
                                     return null;
                                 })
                             ) : (
-                                <p className="text-gray-500">O resumo aparecerá aqui.</p>
+                                !isGenerating && <p className="text-gray-500">O resumo aparecerá aqui.</p>
                             )}
                         </div>
                     </div>
