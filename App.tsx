@@ -22,6 +22,29 @@ declare global {
 
 type SummaryContent = { type: 'text'; content: string } | { type: 'chart'; content: ChartData };
 
+const promptProfiles = {
+    'gerencial': {
+        label: 'Padrão (Gerencial)',
+        instructions: 'Seu objetivo é fornecer um resumo gerencial que vá além da simples listagem de tarefas, focando criticamente na eficiência, precisão do planejamento e identificação de gargalos.'
+    },
+    'team-lead': {
+        label: 'Team Lead',
+        instructions: 'Seu objetivo é analisar a dinâmica e a saúde da equipe. Foque na distribuição de trabalho, colaboração (analisando comentários), identificação de membros sobrecarregados e os principais bloqueios que impactaram o time. Aponte oportunidades de melhoria nos processos internos.'
+    },
+    'tech-lead': {
+        label: 'Tech Lead',
+        instructions: 'Seu objetivo é uma análise técnica da sprint. Avalie a complexidade das tarefas, identifique possíveis débitos técnicos mencionados nos comentários, e analise a natureza dos bugs (se foram reportados por clientes ou correções internas/fixes). Destaque as soluções técnicas mais desafiadoras.'
+    },
+    'delivery-lead': {
+        label: 'Líder de Delivery (Gestor de Resultados)',
+        instructions: 'Seu objetivo é focar nos resultados de negócio e KPIs. Avalie a performance da sprint em relação às metas. Destaque a taxa de entrega no prazo, a precisão das estimativas (custo) e o valor entregue ao cliente. O resumo deve ser conciso e orientado a dados de alto nível.'
+    },
+    'developer': {
+        label: 'Desenvolvedor',
+        instructions: 'Seu objetivo é criar um resumo focado no desempenho individual. Analise as entregas da pessoa selecionada, compare suas estimativas com o tempo real, identifique seus principais desafios e aprendizados. Se nenhuma pessoa for selecionada, faça uma análise geral da perspectiva de um dev, focando no trabalho técnico realizado pela equipe.'
+    }
+};
+
 const formatMilliseconds = (ms: number | undefined | null): string => {
     if (ms === undefined || ms === null || ms === 0) {
         return 'N/A';
@@ -109,6 +132,8 @@ const App: React.FC = () => {
     const [summary, setSummary] = useState('');
     const [selectedCharts, setSelectedCharts] = useState<string[]>(['status_distribution']);
     const [customChartRequest, setCustomChartRequest] = useState('');
+    const [selectedProfile, setSelectedProfile] = useState('gerencial');
+
 
     const parsedSummary = useMemo(() => parseSummaryContent(summary), [summary]);
     const isDataLoaded = teams.length > 0;
@@ -120,6 +145,11 @@ const App: React.FC = () => {
         { id: 'burndown', label: 'Gráfico de Burndown da Sprint' },
         { id: 'burnup', label: 'Gráfico de Burnup da Sprint' },
     ], []);
+    
+    const mappedProfiles = useMemo(() => Object.entries(promptProfiles).map(([key, value]) => ({
+        value: key,
+        label: value.label
+    })), []);
 
     // Load API keys from localStorage on initial render
     useEffect(() => {
@@ -281,6 +311,20 @@ const App: React.FC = () => {
             const totalTimeEstimate = tasks.reduce((acc, task) => acc + (task.time_estimate || 0), 0);
             const totalTimeSpent = tasks.reduce((acc, task) => acc + (task.time_spent || 0), 0);
 
+            const tasksWithDueDate = tasks.filter(task => task.due_date);
+            const tasksDeliveredOnTime = tasksWithDueDate.filter(task => {
+                if (!task.date_closed || !task.due_date) return false;
+                return parseInt(task.date_closed, 10) <= parseInt(task.due_date, 10);
+            }).length;
+
+            const deliveryOnTimeRate = tasksWithDueDate.length > 0
+                ? ((tasksDeliveredOnTime / tasksWithDueDate.length) * 100).toFixed(1)
+                : 'N/A';
+            const onTimeMetricString = tasksWithDueDate.length > 0
+                ? `${deliveryOnTimeRate}% (${tasksDeliveredOnTime} de ${tasksWithDueDate.length} tarefas com data de entrega)`
+                : "N/A (nenhuma tarefa com data de entrega)";
+
+
             const tasksWithComments = await Promise.all(tasks.map(async task => {
                 const comments = await clickupService.getTaskComments(activeClickupApiKey, task.id);
                 return { ...task, comments };
@@ -322,80 +366,67 @@ const App: React.FC = () => {
             if (selectedCharts.length > 0 || customChartRequest) {
                 chartInstructions = `
 **Capacidade de Geração de Gráficos:**
-- Para visualizações de dados que agreguem valor, você PODE e DEVE inserir um ou mais gráficos com base nas solicitações abaixo.
-- Para fazer isso, insira um bloco de código formatado exatamente assim:
-\`\`\`gemini-chart
-{
-  "type": "pie",
-  "title": "Título do Gráfico",
-  "data": {
-    "labels": ["Label 1", "Label 2"],
-    "datasets": [{
-      "label": "Legenda do Dataset",
-      "data": [10, 20]
-    }]
-  }
-}
-\`\`\`
-- Tipos de gráficos suportados: "pie", "bar", "doughnut", "line". Use o que for mais apropriado para os dados.
-- Os dados ("labels" e "data") devem ser derivados DIRETAMENTE dos dados das tarefas fornecidos.
+- Você PODE e DEVE inserir um ou mais gráficos com base nas solicitações abaixo, usando um bloco de código \`\`\`gemini-chart ... \`\`\`.
+- Tipos de gráficos suportados: "pie", "bar", "doughnut", "line".
 - Gere os seguintes gráficos solicitados:
 ${selectedCharts.map(chartId => `- ${chartOptions.find(opt => opt.id === chartId)?.label || ''}`).join('\n')}
 ${customChartRequest ? `- Gráfico personalizado: "${customChartRequest}"` : ''}
 
 **Instruções Específicas para Gráficos:**
-- **Gráfico de Burndown:** Se solicitado, crie um gráfico de *linha*.
-  - Eixo X: Deve representar os dias da sprint (de ${sprintStartDate} a ${sprintEndDate}).
-  - Eixo Y: Deve representar a *quantidade de tarefas restantes*.
-  - **Lógica de Conclusão:** Para determinar a data em que uma tarefa foi concluída, siga esta regra:
-    1. Use a "Data de Conclusão", se disponível. É a informação mais confiável.
-    2. Se a "Data de Conclusão" for 'N/A', mas o "Status" da tarefa indicar que ela está finalizada (ex: 'Concluído', 'Done', 'Feito', 'Closed'), use a "Data da Última Atualização" como a data de conclusão.
-  - **Cálculo do Gráfico:** Comece com o número total de tarefas. Para cada dia da sprint, subtraia o número acumulado de tarefas concluídas *até aquele dia*, usando a lógica acima. A linha deve tender a zero.
-
-- **Gráfico de Burnup:** Se solicitado, crie um gráfico de *linha* com *dois* datasets.
-  - Eixo X: Deve representar os dias da sprint (de ${sprintStartDate} a ${sprintEndDate}).
-  - Eixo Y: Deve representar a *quantidade de tarefas*.
-  - **Dataset 1 (Trabalho Concluído):** Uma linha que mostra o *número acumulado de tarefas concluídas* ao longo do tempo. Para cada dia, some o total de tarefas concluídas até aquela data, usando a mesma lógica de data de conclusão do Burndown (priorize "Data de Conclusão", depois "Data da Última Atualização" para status finalizados). A linha deve subir.
-  - **Dataset 2 (Escopo Total):** Uma linha horizontal representando o *número total de tarefas* na sprint.
-
-- **Desempenho por Responsável:** Se solicitado, crie um gráfico de *barras*. Agrupe as tarefas por cada pessoa na lista de "Responsáveis". Idealmente, crie um gráfico de barras agrupadas mostrando o total de "Tempo Estimado" vs. o total de "Tempo Realizado" para cada responsável, pois isso mede o desempenho de forma mais eficaz. Se não for possível, mostre apenas o número total de tarefas por pessoa.
+- **Burndown/Burnup:** Use a "Data de Conclusão" ou "Data da Última Atualização" (para status 'Done', 'Closed', etc.) para calcular o progresso diário entre ${sprintStartDate} e ${sprintEndDate}.
+- **Desempenho por Responsável:** Crie um gráfico de barras agrupadas mostrando "Tempo Estimado" vs. "Tempo Realizado" para cada responsável.
 `;
             }
+
+            const userPerspective = selectedUser ? `para o membro da equipe "${personName}"` : `para a equipe`;
+            // @ts-ignore
+            const profileInstruction = promptProfiles[selectedProfile].instructions;
+            // @ts-ignore
+            const profileLabel = promptProfiles[selectedProfile].label;
             
             const finalPrompt = `
-**Análise Crítica de Desempenho de Sprint para Gerente de Projetos**
+**Análise de Desempenho de Sprint para ${profileLabel}**
 
 **Contexto:**
-Você está analisando os dados da sprint "${sprintName}" do ClickUp para ${personName}. Seu objetivo é fornecer um resumo gerencial que vá além da simples listagem de tarefas, focando criticamente na eficiência, precisão do planejamento e identificação de gargalos.
+Você está analisando os dados da sprint "${sprintName}" do ClickUp ${userPerspective}.
+**Seu Objetivo Principal:** ${profileInstruction}
 
-**Métricas Globais da Sprint:**
+**Métricas Chave da Sprint:**
 - **Período da Sprint (inferido):** De ${sprintStartDate} a ${sprintEndDate}
 - **Tempo Total Estimado:** ${formatMilliseconds(totalTimeEstimate)}
 - **Tempo Total Realizado:** ${formatMilliseconds(totalTimeSpent)}
+- **Taxa de Entrega no Prazo:** ${onTimeMetricString}
 
 **Instrução Adicional do Usuário:**
 ${summaryInstructions || "Nenhuma instrução específica fornecida."}
 
 ${chartInstructions}
 
-**Seu Resumo DEVE Conter as Seguintes Seções (use este formato exato):**
+**Seu Resumo DEVE Conter as Seguintes Análises (adapte a profundidade e o foco ao perfil solicitado):**
 
-**1. Resumo Executivo:**
-   - Inicie com uma avaliação geral do desempenho na sprint. Compare diretamente o "Tempo Total Estimado" com o "Tempo Total Realizado". Calcule a variação (ex: "A sprint excedeu o tempo estimado em X horas/minutos" ou "foi concluída Y horas/minutos abaixo do estimado"). Comente sobre a acurácia do planejamento com base nessa variação.
+**1. Resumo Executivo (foco em ${profileLabel}):**
+   - Inicie com uma avaliação geral da sprint, alinhada com o objetivo do perfil. Compare o tempo estimado vs. realizado e comente sobre a taxa de entrega no prazo.
 
-**2. Destaques e Entregas de Valor:**
-   - Liste as 2-3 realizações mais importantes ou de maior impacto concluídas na sprint. Considere tarefas de alta prioridade ou que eram críticas.
+**2. Análise de Tarefas (Bugs de Cliente vs. Bugs Internos/Fixes):**
+   - Analise os títulos e descrições das tarefas. Classifique e conte:
+     - **Bugs Reportados por Clientes:** Tarefas que parecem ser problemas relatados externamente (ex: "Bug em produção", "Erro no checkout", "Falha no login").
+     - **Bugs Internos (Fixes):** Tarefas que parecem ser correções de problemas encontrados pela própria equipe durante o desenvolvimento (ex: "Corrigir bug do componente X", "Fix: ajuste na API", "Hotfix").
+   - Apresente uma contagem e comente sobre essa proporção, avaliando a qualidade das entregas.
 
-**3. Análise de Desvios de Estimativa:**
+**3. Entregas e Destaques:**
+   - Liste as realizações mais importantes da sprint, considerando a perspectiva do perfil (valor de negócio para Delivery Lead, solução técnica para Tech Lead, etc.).
+
+**4. Análise de Desempenho e Desvios de Estimativa:**
    - Crie duas sub-listas claras:
-     - **Tarefas que Excederam o Estimado:** Identifique TODAS as tarefas onde o tempo realizado foi significativamente maior que o estimado. Para cada uma, cite o nome da tarefa, a estimativa, o tempo real e a diferença.
-     - **Tarefas Concluídas Abaixo do Estimado:** Identifique tarefas onde o tempo realizado foi notavelmente menor.
+     - **Tarefas que Excederam o Estimado:** Identifique TODAS as tarefas onde o tempo realizado foi maior que o estimado.
+     - **Tarefas Concluídas Abaixo do Estimado:** Identifique tarefas onde o tempo realizado foi menor.
+   - Analise as possíveis causas, especialmente para o perfil de Team Lead ou Tech Lead.
 
-**4. Pontos de Atenção e Bloqueios:**
-   - Analise os comentários e descrições em busca de palavras-chave como "bloqueio", "impedimento", "atraso", "ajuda", "dúvida". Sintetize quaisquer desafios ou problemas recorrentes.
+**5. Pontos de Atenção e Bloqueios:**
+   - Analise os comentários em busca de palavras-chave como "bloqueio", "impedimento", "atraso", "ajuda", "dúvida". Sintetize os desafios da sprint.
 
-**5. Conclusão e Recomendações:**
-   - Finalize com uma breve conclusão sobre a sprint e sugira um ou dois pontos de ação para a próxima.
+**6. Conclusão e Recomendações:**
+   - Finalize com uma conclusão e sugira ações para a próxima sprint, personalizadas para o público-alvo (melhoria de processo para Team Lead, práticas técnicas para Tech Lead, etc.).
 
 **Formato:** Use Markdown, com títulos (##), listas (-), e negrito (**) para clareza.
 
@@ -522,6 +553,16 @@ ${promptData}
                             <div id="options-section" className="border-t pt-6">
                                 <h2 className="text-xl font-semibold mb-4">3. Opções do Resumo</h2>
                                 <div className="space-y-4">
+                                     <div>
+                                        <SelectInput 
+                                            id="profile-select"
+                                            label="Perfil do Resumo"
+                                            value={selectedProfile}
+                                            onChange={e => setSelectedProfile(e.target.value)}
+                                            options={mappedProfiles}
+                                            placeholder="Selecione um perfil"
+                                        />
+                                    </div>
                                     <div>
                                         <label className="block text-sm font-medium text-gray-700">Gráficos Pré-definidos</label>
                                         <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
