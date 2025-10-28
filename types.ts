@@ -64,6 +64,7 @@ export interface ClickUpTask {
   date_closed: string | null;
   date_done?: string | null;
   url: string;
+  custom_item_id?: number | null;
 }
 
 export interface ClickUpComment {
@@ -89,4 +90,9 @@ export interface ChartData {
       borderWidth?: number;
     }[];
   };
+}
+
+export interface ClickUpCustomTaskType {
+  id: string;
+  name: string;
 }

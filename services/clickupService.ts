@@ -1,4 +1,4 @@
-import type { ClickUpTeam, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask, ClickUpComment } from '../types';
+import type { ClickUpTeam, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask, ClickUpComment, ClickUpCustomTaskType } from '../types';
 
 const CLICKUP_API_BASE = 'https://api.clickup.com/api/v2';
 
@@ -57,4 +57,9 @@ export const getTasksForList = async (apiKey: string, listId: string): Promise<C
 export const getTaskComments = async (apiKey: string, taskId: string): Promise<ClickUpComment[]> => {
     const data = await fetchClickUp<{ comments: ClickUpComment[] }>(`/task/${taskId}/comment`, apiKey);
     return data.comments;
+};
+
+export const getCustomTaskTypes = async (apiKey: string, teamId: string): Promise<ClickUpCustomTaskType[]> => {
+    const data = await fetchClickUp<{ custom_items: ClickUpCustomTaskType[] }>(`/team/${teamId}/custom_item`, apiKey);
+    return data.custom_items;
 };

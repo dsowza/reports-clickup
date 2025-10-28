@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import type { ClickUpTeam, ClickUpUser, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask, ChartData } from './types';
+import type { ClickUpTeam, ClickUpUser, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask, ChartData, ClickUpCustomTaskType } from './types';
 import * as clickupService from './services/clickupService';
 import { generateSummary } from './services/geminiService';
 import HelpModal from './components/HelpModal';
@@ -122,6 +122,7 @@ const App: React.FC = () => {
     const [spaces, setSpaces] = useState<ClickUpSpace[]>([]);
     const [folders, setFolders] = useState<ClickUpFolder[]>([]);
     const [lists, setLists] = useState<ClickUpList[]>([]);
+    const [customTaskTypes, setCustomTaskTypes] = useState<ClickUpCustomTaskType[]>([]);
     
     // Selection State
     const [selectedTeam, setSelectedTeam] = useState('');
@@ -185,6 +186,7 @@ const App: React.FC = () => {
         setFolders([]);
         setSelectedList('');
         setLists([]);
+        setCustomTaskTypes([]);
         setSummary('');
 
         try {
@@ -209,11 +211,16 @@ const App: React.FC = () => {
         
         const fetchTeamData = async () => {
             setIsLoading(true);
-            setLoaderMessage("Carregando espaços e usuários...");
+            setLoaderMessage("Carregando espaços, usuários e tipos de tarefa...");
             setError(null);
             try {
-                const fetchedSpaces = await clickupService.getSpaces(activeClickupApiKey, selectedTeam);
+                const [fetchedSpaces, fetchedCustomTypes] = await Promise.all([
+                    clickupService.getSpaces(activeClickupApiKey, selectedTeam),
+                    clickupService.getCustomTaskTypes(activeClickupApiKey, selectedTeam),
+                ]);
+
                 setSpaces(fetchedSpaces);
+                setCustomTaskTypes(fetchedCustomTypes);
 
                 const teamData = teams.find(t => t.id === selectedTeam);
                 if (teamData) {
@@ -373,8 +380,13 @@ const App: React.FC = () => {
 
                 const truncatedComments = relevantComments.substring(0, 500) + (relevantComments.length > 500 ? '...' : '');
 
+                const taskTypeName = task.custom_item_id
+                    ? customTaskTypes.find(type => parseInt(type.id, 10) === task.custom_item_id)?.name || 'Tipo Desconhecido'
+                    : 'Task Padrão';
+
                 return `
 - Título da Tarefa: "${task.name}"
+- Tipo da Tarefa: ${taskTypeName}
 - Status: ${task.status.status}
 - Responsáveis: ${assignees}
 - Prioridade: ${task.priority ? task.priority.priority : 'Nenhuma'}
@@ -465,11 +477,12 @@ ${chartInstructions}
    - Analise se as tarefas foram concluídas ("Data de Conclusão (Real)") dentro do período planejado da sprint. Use a "Data de Início (Planejada)" para contextualizar quando o trabalho deveria ter começado.
    - Compare o tempo estimado vs. realizado e comente sobre a taxa de entrega no prazo, comparando a "Data de Conclusão (Real)" com a "Data de Entrega (Planejada)".
 
-**2. Análise de Tarefas (Bugs de Cliente vs. Bugs Internos/Fixes):**
-   - Analise os títulos e descrições das tarefas. Classifique e conte:
-     - **Bugs Reportados por Clientes:** Tarefas que parecem ser problemas relatados externamente (ex: "Bug em produção", "Erro no checkout", "Falha no login").
-     - **Bugs Internos (Fixes):** Tarefas que parecem ser correções de problemas encontrados pela própria equipe durante o desenvolvimento (ex: "Corrigir bug do componente X", "Fix: ajuste na API", "Hotfix").
-   - Apresente uma contagem e comente sobre essa proporção, avaliando a qualidade das entregas.
+**2. Análise de Tarefas (por Tipo):**
+   - Use o campo "Tipo da Tarefa" para classificar e contar as tarefas. Considere a seguinte categorização:
+     - **Bugs Reportados por Clientes:** Tarefas com o tipo "Bug".
+     - **Bugs Internos (Fixes):** Tarefas com o tipo "Fix".
+     - Outros tipos (como "Task Padrão", "Story", etc.) devem ser contados separadamente.
+   - Apresente uma contagem e comente sobre a proporção entre os tipos de tarefa (ex: bugs vs. novas funcionalidades), avaliando a qualidade e o foco da sprint.
 
 **3. Entregas e Destaques:**
    - Liste as realizações mais importantes da sprint, considerando a perspectiva do perfil (valor de negócio para Delivery Lead, solução técnica para Tech Lead, etc.).
@@ -606,7 +619,7 @@ ${promptData}
                             <div id="filters-section" className="mb-6">
                                 <h2 className="text-xl font-semibold mb-4">2. Selecione os Filtros</h2>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <SelectInput id="teams-select" label="Time" value={selectedTeam} options={mappedTeams} placeholder="Selecione um time" onChange={e => { setSelectedTeam(e.target.value); setSelectedSpace(''); setSelectedFolder(''); setSelectedList(''); setUsers([]); setSpaces([]); setFolders([]); setLists([]); }} />
+                                    <SelectInput id="teams-select" label="Time" value={selectedTeam} options={mappedTeams} placeholder="Selecione um time" onChange={e => { setSelectedTeam(e.target.value); setSelectedSpace(''); setSelectedFolder(''); setSelectedList(''); setUsers([]); setSpaces([]); setFolders([]); setLists([]); setCustomTaskTypes([]); }} />
                                     <SelectInput id="users-select" label="Pessoa (Opcional)" value={selectedUser} options={mappedUsers} placeholder="Resumo geral da sprint" disabled={!selectedTeam} onChange={e => setSelectedUser(e.target.value)} />
                                     <SelectInput id="spaces-select" label="Espaço" value={selectedSpace} options={mappedSpaces} placeholder="Selecione um espaço" disabled={!selectedTeam} onChange={e => { setSelectedSpace(e.target.value); setSelectedFolder(''); setSelectedList(''); setFolders([]); setLists([]); }} />
                                     <SelectInput id="folders-select" label="Diretório" value={selectedFolder} options={mappedFolders} placeholder="Selecione um diretório" disabled={!selectedSpace} onChange={e => { setSelectedFolder(e.target.value); setSelectedList(''); setLists([]); }} />
