@@ -107,7 +107,9 @@ const App: React.FC = () => {
     // State
     const [clickupApiKey, setClickupApiKey] = useState('');
     const [activeClickupApiKey, setActiveClickupApiKey] = useState(''); // Key that triggers data loading
+    // REVERT: Re-added Gemini API key state to allow user input.
     const [geminiApiKey, setGeminiApiKey] = useState('');
+    const [activeGeminiApiKey, setActiveGeminiApiKey] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const [isGenerating, setIsGenerating] = useState(false);
     const [loaderMessage, setLoaderMessage] = useState('');
@@ -131,7 +133,7 @@ const App: React.FC = () => {
     // Summary State
     const [summaryInstructions, setSummaryInstructions] = useState('');
     const [summary, setSummary] = useState('');
-    const [selectedCharts, setSelectedCharts] = useState<string[]>(['status_distribution']);
+    const [selectedCharts, setSelectedCharts] = useState<string[]>([]);
     const [customChartRequest, setCustomChartRequest] = useState('');
     const [selectedProfile, setSelectedProfile] = useState('gerencial');
 
@@ -159,9 +161,11 @@ const App: React.FC = () => {
             setClickupApiKey(savedClickupKey);
             setActiveClickupApiKey(savedClickupKey);
         }
+        // REVERT: Re-added logic for loading Gemini API key from localStorage.
         const savedGeminiKey = localStorage.getItem('geminiApiKey');
         if (savedGeminiKey) {
             setGeminiApiKey(savedGeminiKey);
+            setActiveGeminiApiKey(savedGeminiKey);
         }
     }, []);
 
@@ -272,9 +276,13 @@ const App: React.FC = () => {
     // Event Handlers
     const handleApiKeySave = () => {
         localStorage.setItem('clickupApiKey', clickupApiKey);
+        // REVERT: Re-added saving Gemini API key to localStorage.
         localStorage.setItem('geminiApiKey', geminiApiKey);
         if (clickupApiKey) {
             setActiveClickupApiKey(clickupApiKey); // This will trigger the data loading effect
+        }
+        if (geminiApiKey) {
+            setActiveGeminiApiKey(geminiApiKey);
         }
     };
     
@@ -286,12 +294,9 @@ const App: React.FC = () => {
     }, []);
 
     const handleGenerateSummary = async () => {
-        if (!selectedList) {
-            setError("Por favor, selecione uma sprint/lista.");
-            return;
-        }
-        if (!geminiApiKey) {
-            setError("Por favor, insira uma API key do Gemini.");
+        // REVERT: Re-added check for Gemini API key.
+        if (!selectedList || !activeGeminiApiKey) {
+            setError("Por favor, selecione uma sprint/lista e insira sua chave da API Gemini.");
             return;
         }
 
@@ -315,22 +320,25 @@ const App: React.FC = () => {
                 return;
             }
 
-            setLoaderMessage(`Buscando comentários de ${tasks.length} tarefas...`);
-            const tasksWithDetails = await Promise.all(tasks.map(async (task) => {
-                let comments = [];
-                try {
-                    comments = await clickupService.getTaskComments(activeClickupApiKey, task.id);
-                } catch (e) {
-                    console.warn(`Não foi possível buscar os comentários para a tarefa ${task.id}:`, e);
-                }
-                return { ...task, comments };
-            }));
+            setLoaderMessage(`Buscando comentários para ${tasks.length} tarefas...`);
+            const tasksWithComments = await Promise.all(
+                tasks.map(async (task) => {
+                    try {
+                        const comments = await clickupService.getTaskComments(activeClickupApiKey, task.id);
+                        return { ...task, comments: comments || [] };
+                    } catch (error) {
+                        console.warn(`Não foi possível buscar comentários para a tarefa ${task.id}:`, error);
+                        return { ...task, comments: [] };
+                    }
+                })
+            );
+
 
             setLoaderMessage("Analisando dados e gerando resumo com a IA...");
-            const totalTimeEstimate = tasks.reduce((acc, task) => acc + (task.time_estimate || 0), 0);
-            const totalTimeSpent = tasks.reduce((acc, task) => acc + (task.time_spent || 0), 0);
+            const totalTimeEstimate = tasksWithComments.reduce((acc, task) => acc + (task.time_estimate || 0), 0);
+            const totalTimeSpent = tasksWithComments.reduce((acc, task) => acc + (task.time_spent || 0), 0);
 
-            const tasksWithDueDate = tasks.filter(task => task.due_date);
+            const tasksWithDueDate = tasksWithComments.filter(task => task.due_date);
             const tasksDeliveredOnTime = tasksWithDueDate.filter(task => {
                 const completionTimestamp = Math.max(
                     parseInt(task.date_closed || '0', 10),
@@ -347,13 +355,23 @@ const App: React.FC = () => {
                 ? `${deliveryOnTimeRate}% (${tasksDeliveredOnTime} de ${tasksWithDueDate.length} tarefas com data de entrega)`
                 : "N/A (nenhuma tarefa com data de entrega)";
             
-            const promptData = tasksWithDetails.map(task => {
+            const promptData = tasksWithComments.map(task => {
                 const assignees = task.assignees.map(a => a.username).join(', ') || 'Ninguém';
                 const completionTimestamp = Math.max(
                     parseInt(task.date_closed || '0', 10),
                     parseInt(task.date_done || '0', 10)
                 );
                 const realCompletionDate = completionTimestamp > 0 ? formatDate(completionTimestamp.toString()) : 'N/A';
+
+                const relevantComments = task.comments && task.comments.length > 0
+                    ? task.comments
+                        // FIX: The `date` property on a ClickUpComment is a number, not a string.
+                        // `parseInt` is unnecessary and causes a type error. `new Date()` can handle the number directly.
+                        .map(c => `[${new Date(c.date).toLocaleDateString('pt-BR')}] ${c.user.username}: ${c.comment_text}`)
+                        .join('\n')
+                    : 'Nenhum comentário.';
+
+                const truncatedComments = relevantComments.substring(0, 500) + (relevantComments.length > 500 ? '...' : '');
 
                 return `
 - Título da Tarefa: "${task.name}"
@@ -366,15 +384,15 @@ const App: React.FC = () => {
 - Data da Última Atualização: ${formatDate(task.date_updated)}
 - Tempo Estimado: ${formatMilliseconds(task.time_estimate)}
 - Tempo Realizado: ${formatMilliseconds(task.time_spent)}
-- Descrição: ${task.description || 'Nenhuma descrição.'}
-- Comentários: ${task.comments && task.comments.length > 0 ? task.comments.map(c => `  - ${c.user.username}: "${c.comment_text}"`).join('\n') : 'Nenhum comentário.'}
+- Descrição: ${task.description ? task.description.substring(0, 200) + '...' : 'Nenhuma descrição.'}
+- Comentários Relevantes: ${truncatedComments}
 - Link: ${task.url}`
             }).join('\n\n');
 
             const personName = selectedUser ? users.find(u => u.id.toString() === selectedUser)?.username : "a equipe";
             const sprintName = lists.find(l => l.id === selectedList)?.name;
 
-            const sprintDates = tasks.reduce((acc, task) => {
+            const sprintDates = tasksWithComments.reduce((acc, task) => {
                 const start = task.start_date ? parseInt(task.start_date, 10) : null;
                 const due = task.due_date ? parseInt(task.due_date, 10) : null;
                 if (start && (start < acc.minStart || acc.minStart === 0)) acc.minStart = start;
@@ -389,14 +407,29 @@ const App: React.FC = () => {
             if (selectedCharts.length > 0 || customChartRequest) {
                 chartInstructions = `
 **Capacidade de Geração de Gráficos:**
-- Você PODE e DEVE inserir um ou mais gráficos com base nas solicitações abaixo, usando um bloco de código \`\`\`gemini-chart ... \`\`\`.
+- Para cada gráfico solicitado, você DEVE gerar um bloco de código JSON formatado como \`\`\`gemini-chart ... \`\`\`.
+- O JSON DEVE ser estritamente válido, sem vírgulas extras no final de listas ou objetos.
 - Tipos de gráficos suportados: "pie", "bar", "doughnut", "line".
+- O JSON deve seguir esta estrutura EXATA (exemplo para um gráfico de barras):
+  \`\`\`json
+  {
+    "type": "bar",
+    "title": "Título do Gráfico",
+    "data": {
+      "labels": ["Label 1", "Label 2"],
+      "datasets": [{
+        "label": "Dataset 1",
+        "data": [10, 20]
+      }]
+    }
+  }
+  \`\`\`
 - Gere os seguintes gráficos solicitados:
 ${selectedCharts.map(chartId => `- ${chartOptions.find(opt => opt.id === chartId)?.label || ''}`).join('\n')}
 ${customChartRequest ? `- Gráfico personalizado: "${customChartRequest}"` : ''}
 
 **Instruções Específicas para Gráficos:**
-- **Burndown/Burnup:** Use a "Data de Conclusão (Real)" ou "Data da Última Atualização" (para status 'Done', 'Closed', etc.) para calcular o progresso diário entre ${sprintStartDate} e ${sprintEndDate}.
+- **Burndown/Burnup:** Use a "Data de Conclusão (Real)" ou "Data da Última Atualização" para calcular o progresso diário entre ${sprintStartDate} e ${sprintEndDate}.
 - **Desempenho por Responsável:** Crie um gráfico de barras agrupadas mostrando "Tempo Estimado" vs. "Tempo Realizado" para cada responsável.
 `;
             }
@@ -448,8 +481,8 @@ ${chartInstructions}
      - **Tarefas Concluídas Abaixo do Estimado:** Identifique tarefas onde o tempo realizado foi menor.
    - Analise as possíveis causas, especialmente para o perfil de Team Lead ou Tech Lead.
 
-**5. Pontos de Atenção e Bloqueios:**
-   - Analise os comentários em busca de palavras-chave como "bloqueio", "impedimento", "atraso", "ajuda", "dúvida". Sintetize os desafios da sprint.
+**5. Pontos de Atenção e Riscos Potenciais:**
+   - Com base nos desvios de estimativa e atrasos, e principalmente analisando os "Comentários Relevantes", infira quais foram os principais desafios. Procure por palavras-chave como "bloqueado", "problema", "ajuda", "dúvida", "impedimento" para identificar gargalos.
 
 **6. Conclusão e Recomendações:**
    - Finalize com uma conclusão e sugira ações para a próxima sprint, personalizadas para o público-alvo (melhoria de processo para Team Lead, práticas técnicas para Tech Lead, etc.).
@@ -461,7 +494,7 @@ ${chartInstructions}
 ${promptData}
             `;
             
-            const generatedSummary = await generateSummary(finalPrompt, geminiApiKey);
+            const generatedSummary = await generateSummary(finalPrompt, activeGeminiApiKey);
             setSummary(generatedSummary);
 
         } catch (e) {
@@ -543,12 +576,13 @@ ${promptData}
                                     onChange={(e) => setClickupApiKey(e.target.value)}
                                 />
                             </div>
-                             <div>
+                            {/* REVERT: Re-added Gemini API Key input field. */}
+                            <div>
                                 <label htmlFor="gemini-api-key" className="block text-sm font-medium text-gray-700 mb-1">Gemini API Key</label>
                                 <input
                                     type="password"
                                     id="gemini-api-key"
-                                    className="w-full p-2 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                                    className="w-full p-2 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-green-500 focus:border-green-500"
                                     placeholder="Cole sua chave de API do Gemini aqui"
                                     value={geminiApiKey}
                                     onChange={(e) => setGeminiApiKey(e.target.value)}
@@ -559,6 +593,7 @@ ${promptData}
                             <button onClick={handleApiKeySave} className="bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg hover:bg-blue-700 transition-colors shadow disabled:bg-gray-400" disabled={!clickupApiKey || isLoading}>
                                 {isLoading ? 'Carregando...' : 'Salvar e Carregar Dados'}
                             </button>
+                            {/* REVERT: Reverted help link text. */}
                             <button onClick={() => setIsHelpModalOpen(true)} className="text-sm text-blue-600 hover:underline">Precisa de ajuda para encontrar as chaves?</button>
                         </div>
                     </div>
@@ -623,6 +658,7 @@ ${promptData}
                                 </div>
                             </div>
 
+                            {/* REVERT: Re-added geminiApiKey to disabled condition. */}
                             <button id="generate-summary" className="mt-6 w-full bg-green-600 text-white font-bold py-3 px-4 rounded-lg hover:bg-green-700 transition-colors shadow-md text-lg disabled:bg-gray-400 disabled:cursor-not-allowed" disabled={!selectedList || !geminiApiKey || isGenerating} onClick={handleGenerateSummary}>
                                 {isGenerating ? 'Gerando...' : 'Gerar Resumo com Gemini'}
                             </button>
