@@ -2,7 +2,8 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import saveAs from 'file-saver';
 import type { ClickUpTeam, ClickUpUser, ClickUpSpace, ClickUpFolder, ClickUpList, ClickUpTask, ChartData, ClickUpCustomTaskType } from './types';
 import * as clickupService from './services/clickupService';
-import { generateSummary } from './services/geminiService';
+import { generateFinalSummary, generateTaskSummaries, StructuredTaskSummary } from './services/geminiService';
+import * as chartService from './services/chartService';
 import HelpModal from './components/HelpModal';
 import Loader from './components/Loader';
 import SelectInput from './components/SelectInput';
@@ -133,21 +134,19 @@ const App: React.FC = () => {
 
     // Summary State
     const [summaryInstructions, setSummaryInstructions] = useState('');
-    const [summary, setSummary] = useState('');
+    const [summaries, setSummaries] = useState<string[]>([]);
+    const [generatedCharts, setGeneratedCharts] = useState<ChartData[]>([]);
     const [selectedCharts, setSelectedCharts] = useState<string[]>([]);
     const [customChartRequest, setCustomChartRequest] = useState('');
     const [selectedProfile, setSelectedProfile] = useState('gerencial');
 
 
-    const parsedSummary = useMemo(() => parseSummaryContent(summary), [summary]);
+    const parsedSummary = useMemo(() => parseSummaryContent(summaries[0] || ''), [summaries]);
     const isDataLoaded = teams.length > 0;
 
     const chartOptions = useMemo(() => [
         { id: 'status_distribution', label: 'Distribuição de Tarefas por Status' },
-        { id: 'assignee_performance', label: 'Desempenho por Responsável' },
-        { id: 'estimated_vs_spent', label: 'Comparativo de Tempo Estimado vs. Realizado' },
-        { id: 'burndown', label: 'Gráfico de Burndown da Sprint' },
-        { id: 'burnup', label: 'Gráfico de Burnup da Sprint' },
+        { id: 'assignee_performance', label: 'Desempenho por Responsável (Estimado vs. Realizado)' },
     ], []);
     
     const mappedProfiles = useMemo(() => Object.entries(promptProfiles).map(([key, value]) => ({
@@ -187,7 +186,8 @@ const App: React.FC = () => {
         setSelectedList('');
         setLists([]);
         setCustomTaskTypes([]);
-        setSummary('');
+        setSummaries([]);
+        setGeneratedCharts([]);
 
         try {
             const fetchedTeams = await clickupService.getTeams(activeClickupApiKey);
@@ -309,7 +309,8 @@ const App: React.FC = () => {
 
         setIsGenerating(true);
         setError(null);
-        setSummary('');
+        setSummaries([]);
+        setGeneratedCharts([]);
 
         try {
             setLoaderMessage("Buscando tarefas da sprint...");
@@ -322,10 +323,20 @@ const App: React.FC = () => {
             }
 
             if (tasks.length === 0) {
-                setSummary('<p class="text-gray-600">Nenhuma tarefa encontrada para os filtros selecionados.</p>');
+                setSummaries(['<p class="text-gray-600">Nenhuma tarefa encontrada para os filtros selecionados.</p>']);
                 setIsGenerating(false);
                 return;
             }
+
+            setLoaderMessage("Gerando gráficos pré-definidos...");
+            const chartsToRender: ChartData[] = [];
+            if (selectedCharts.includes('status_distribution')) {
+                chartsToRender.push(chartService.generateStatusDistributionChart(tasks));
+            }
+            if (selectedCharts.includes('assignee_performance')) {
+                chartsToRender.push(chartService.generateAssigneePerformanceChart(tasks));
+            }
+            setGeneratedCharts(chartsToRender);
 
             setLoaderMessage(`Buscando comentários para ${tasks.length} tarefas...`);
             const tasksWithComments = await Promise.all(
@@ -340,8 +351,15 @@ const App: React.FC = () => {
                 })
             );
 
+            // ETAPA 1: MAP - Gerar resumos estruturados para cada tarefa
+            const onProgress = (completed: number, total: number) => {
+                setLoaderMessage(`Analisando tarefas com IA... (${completed}/${total})`);
+            };
+            const structuredSummaries = await generateTaskSummaries(tasksWithComments, customTaskTypes, activeGeminiApiKey, onProgress);
 
-            setLoaderMessage("Analisando dados e gerando resumo com a IA...");
+            // ETAPA 2: REDUCE - Construir o prompt final e gerar o relatório
+            setLoaderMessage("Consolidando análise e gerando relatório final...");
+            
             const totalTimeEstimate = tasksWithComments.reduce((acc, task) => acc + (task.time_estimate || 0), 0);
             const totalTimeSpent = tasksWithComments.reduce((acc, task) => acc + (task.time_spent || 0), 0);
 
@@ -354,52 +372,19 @@ const App: React.FC = () => {
                 if (completionTimestamp === 0 || !task.due_date) return false;
                 return completionTimestamp <= parseInt(task.due_date, 10);
             }).length;
-
-            const deliveryOnTimeRate = tasksWithDueDate.length > 0
-                ? ((tasksDeliveredOnTime / tasksWithDueDate.length) * 100).toFixed(1)
-                : 'N/A';
-            const onTimeMetricString = tasksWithDueDate.length > 0
-                ? `${deliveryOnTimeRate}% (${tasksDeliveredOnTime} de ${tasksWithDueDate.length} tarefas com data de entrega)`
-                : "N/A (nenhuma tarefa com data de entrega)";
+            const deliveryOnTimeRate = tasksWithDueDate.length > 0 ? ((tasksDeliveredOnTime / tasksWithDueDate.length) * 100).toFixed(1) : 'N/A';
+            const onTimeMetricString = tasksWithDueDate.length > 0 ? `${deliveryOnTimeRate}% (${tasksDeliveredOnTime} de ${tasksWithDueDate.length} tarefas com data de entrega)` : "N/A (nenhuma tarefa com data de entrega)";
             
-            const promptData = tasksWithComments.map(task => {
-                const assignees = task.assignees.map(a => a.username).join(', ') || 'Ninguém';
-                const completionTimestamp = Math.max(
-                    parseInt(task.date_closed || '0', 10),
-                    parseInt(task.date_done || '0', 10)
-                );
-                const realCompletionDate = completionTimestamp > 0 ? formatDate(completionTimestamp.toString()) : 'N/A';
-
-                const relevantComments = task.comments && task.comments.length > 0
-                    ? task.comments
-                        // FIX: The `date` property on a ClickUpComment is a number, not a string.
-                        // `parseInt` is unnecessary and causes a type error. `new Date()` can handle the number directly.
-                        .map(c => `[${new Date(c.date).toLocaleDateString('pt-BR')}] ${c.user.username}: ${c.comment_text}`)
-                        .join('\n')
-                    : 'Nenhum comentário.';
-
-                const truncatedComments = relevantComments.substring(0, 500) + (relevantComments.length > 500 ? '...' : '');
-
-                const taskTypeName = task.custom_item_id
-                    ? customTaskTypes.find(type => parseInt(type.id, 10) === task.custom_item_id)?.name || 'Tipo Desconhecido'
-                    : 'Task Padrão';
-
-                return `
-- Título da Tarefa: "${task.name}"
-- Tipo da Tarefa: ${taskTypeName}
-- Status: ${task.status.status}
-- Responsáveis: ${assignees}
-- Prioridade: ${task.priority ? task.priority.priority : 'Nenhuma'}
-- Data de Início (Planejada): ${formatDate(task.start_date)}
-- Data de Entrega (Planejada): ${formatDate(task.due_date)}
-- Data de Conclusão (Real): ${realCompletionDate}
-- Data da Última Atualização: ${formatDate(task.date_updated)}
-- Tempo Estimado: ${formatMilliseconds(task.time_estimate)}
-- Tempo Realizado: ${formatMilliseconds(task.time_spent)}
-- Descrição: ${task.description ? task.description.substring(0, 200) + '...' : 'Nenhuma descrição.'}
-- Comentários Relevantes: ${truncatedComments}
-- Link: ${task.url}`
-            }).join('\n\n');
+            const promptData = structuredSummaries.map(s => `
+- Título: "${s.name}"
+  - Link: ${s.url}
+  - Responsáveis: ${s.assignees.join(', ') || 'Ninguém'}
+  - Tipo: ${s.taskType}
+  - Status: ${s.status}
+  - Resumo: ${s.summary}
+  - Análise Numérica: ${s.numericalAnalysis}
+  - Principal Desafio: ${s.mainChallenge}
+`).join('\n');
 
             const personName = selectedUser ? users.find(u => u.id.toString() === selectedUser)?.username : "a equipe";
             const sprintName = lists.find(l => l.id === selectedList)?.name;
@@ -416,10 +401,11 @@ const App: React.FC = () => {
             const sprintEndDate = sprintDates.maxDue ? new Date(sprintDates.maxDue).toLocaleDateString('pt-BR') : "Não definida";
 
             let chartInstructions = '';
-            if (selectedCharts.length > 0 || customChartRequest) {
+            if (customChartRequest) {
                 chartInstructions = `
 **Capacidade de Geração de Gráficos:**
-- Para cada gráfico solicitado, você DEVE gerar um bloco de código JSON formatado como \`\`\`gemini-chart ... \`\`\`.
+- Os gráficos pré-definidos já foram gerados. Sua única tarefa de gráfico é para a solicitação personalizada abaixo.
+- Para o gráfico personalizado, você DEVE gerar um bloco de código JSON formatado como \`\`\`gemini-chart ... \`\`\`.
 - O JSON DEVE ser estritamente válido, sem vírgulas extras no final de listas ou objetos.
 - Tipos de gráficos suportados: "pie", "bar", "doughnut", "line".
 - O JSON deve seguir esta estrutura EXATA (exemplo para um gráfico de barras):
@@ -436,13 +422,7 @@ const App: React.FC = () => {
     }
   }
   \`\`\`
-- Gere os seguintes gráficos solicitados:
-${selectedCharts.map(chartId => `- ${chartOptions.find(opt => opt.id === chartId)?.label || ''}`).join('\n')}
-${customChartRequest ? `- Gráfico personalizado: "${customChartRequest}"` : ''}
-
-**Instruções Específicas para Gráficos:**
-- **Burndown/Burnup:** Use a "Data de Conclusão (Real)" ou "Data da Última Atualização" para calcular o progresso diário entre ${sprintStartDate} e ${sprintEndDate}.
-- **Desempenho por Responsável:** Crie um gráfico de barras agrupadas mostrando "Tempo Estimado" vs. "Tempo Realizado" para cada responsável.
+- Gere um gráfico para: "${customChartRequest}"
 `;
             }
 
@@ -451,7 +431,7 @@ ${customChartRequest ? `- Gráfico personalizado: "${customChartRequest}"` : ''}
             const profileInstruction = promptProfiles[selectedProfile].instructions;
             // @ts-ignore
             const profileLabel = promptProfiles[selectedProfile].label;
-            
+
             const finalPrompt = `
 **Análise de Desempenho de Sprint para ${profileLabel}**
 
@@ -473,42 +453,34 @@ ${chartInstructions}
 **Seu Resumo DEVE Conter as Seguintes Análises (adapte a profundidade e o foco ao perfil solicitado):**
 
 **1. Resumo Executivo (foco em ${profileLabel}):**
-   - Inicie com uma avaliação geral da sprint.
-   - Analise se as tarefas foram concluídas ("Data de Conclusão (Real)") dentro do período planejado da sprint. Use a "Data de Início (Planejada)" para contextualizar quando o trabalho deveria ter começado.
-   - Compare o tempo estimado vs. realizado e comente sobre a taxa de entrega no prazo, comparando a "Data de Conclusão (Real)" com a "Data de Entrega (Planejada)".
+   - Inicie com uma avaliação geral da sprint com base nos resumos das tarefas e nas métricas chave.
 
-**2. Análise de Tarefas (por Tipo):**
-   - Use o campo "Tipo da Tarefa" para classificar e contar as tarefas. Considere a seguinte categorização:
+**2. Análise de Padrões e Tendências:**
+   - Analise os "Principais Desafios" de cada tarefa e identifique padrões. Existem desafios recorrentes que afetaram múltiplas tarefas?
+   - Com base na "Análise Numérica" de cada tarefa, comente sobre a precisão geral das estimativas da equipe.
+
+**3. Análise de Tarefas (por Tipo):**
+   - Use o campo "Tipo" para classificar e contar as tarefas. Considere a seguinte categorização:
      - **Bugs Reportados por Clientes:** Tarefas com o tipo "Bug".
      - **Bugs Internos (Fixes):** Tarefas com o tipo "Fix".
      - Outros tipos (como "Task Padrão", "Story", etc.) devem ser contados separadamente.
-   - Apresente uma contagem e comente sobre a proporção entre os tipos de tarefa (ex: bugs vs. novas funcionalidades), avaliando a qualidade e o foco da sprint.
+   - Apresente uma contagem e comente sobre a proporção entre os tipos de tarefa, avaliando a qualidade e o foco da sprint.
 
-**3. Entregas e Destaques:**
-   - Liste as realizações mais importantes da sprint, considerando a perspectiva do perfil (valor de negócio para Delivery Lead, solução técnica para Tech Lead, etc.).
+**4. Destaques e Pontos de Atenção:**
+   - Liste as entregas mais importantes e os desafios mais significativos que a equipe enfrentou, usando os resumos individuais como base.
 
-**4. Análise de Desempenho e Desvios (Planejado vs. Real):**
-   - Identifique TODAS as tarefas entregues fora do prazo, comparando a "Data de Conclusão (Real)" com a "Data de Entrega (Planejada)".
-   - Crie duas sub-listas claras:
-     - **Tarefas que Excederam o Estimado:** Identifique TODAS as tarefas onde o tempo realizado foi maior que o estimado.
-     - **Tarefas Concluídas Abaixo do Estimado:** Identifique tarefas onde o tempo realizado foi menor.
-   - Analise as possíveis causas, especialmente para o perfil de Team Lead ou Tech Lead.
-
-**5. Pontos de Atenção e Riscos Potenciais:**
-   - Com base nos desvios de estimativa e atrasos, e principalmente analisando os "Comentários Relevantes", infira quais foram os principais desafios. Procure por palavras-chave como "bloqueado", "problema", "ajuda", "dúvida", "impedimento" para identificar gargalos.
-
-**6. Conclusão e Recomendações:**
-   - Finalize com uma conclusão e sugira ações para a próxima sprint, personalizadas para o público-alvo (melhoria de processo para Team Lead, práticas técnicas para Tech Lead, etc.).
+**5. Conclusão e Recomendações:**
+   - Finalize com uma conclusão e sugira ações para a próxima sprint, personalizadas para o público-alvo e baseadas nos padrões identificados.
 
 **Formato:** Use Markdown, com títulos (##), listas (-), e negrito (**) para clareza.
 
-**Dados das Tarefas para Análise:**
+**Dados das Tarefas (Pré-analisados pela IA):**
 ---
 ${promptData}
             `;
             
-            const generatedSummary = await generateSummary(finalPrompt, activeGeminiApiKey);
-            setSummary(generatedSummary);
+            const generatedSummary = await generateFinalSummary(finalPrompt, activeGeminiApiKey);
+            setSummaries([generatedSummary]);
 
         } catch (e) {
             if (e instanceof Error) setError(e.message);
@@ -629,7 +601,7 @@ ${promptData}
                             
                             <div id="options-section" className="border-t pt-6">
                                 <h2 className="text-xl font-semibold mb-4">3. Opções do Resumo</h2>
-                                <div className="space-y-4">
+                                <div className="space-y-6">
                                      <div>
                                         <SelectInput 
                                             id="profile-select"
@@ -656,9 +628,6 @@ ${promptData}
                                                 </div>
                                             ))}
                                         </div>
-                                        <p className="text-xs text-gray-500 mt-2">
-                                            <strong>Nota:</strong> Para maior precisão nos gráficos de Burndown/Burnup, configure seus status de conclusão (ex: "Done") como um tipo de status "Closed" no ClickUp. Isso garante que a data de conclusão seja registrada corretamente.
-                                        </p>
                                     </div>
                                     <div>
                                         <label htmlFor="custom-chart-request" className="block text-sm font-medium text-gray-700">Descreva um Gráfico Personalizado (Opcional)</label>
@@ -679,31 +648,45 @@ ${promptData}
                     )}
 
                     <div id="result-section" className="mt-8">
-                        <div className="flex justify-between items-center border-t pt-6 mb-4">
+                         <div className="flex justify-between items-center border-t pt-6 mb-4">
                             <h2 className="text-xl font-semibold">4. Resumo Gerado</h2>
-                            {summary && !isGenerating && (
+                            {summaries.length > 0 && !isGenerating && (
                                 <button onClick={handleDownloadDocx} className="bg-indigo-600 text-white font-semibold py-2 px-4 rounded-lg hover:bg-indigo-700 transition-colors shadow">
                                     Baixar DOCX
                                 </button>
                             )}
                         </div>
                         {isGenerating && <Loader message={loaderMessage} />}
-                        
-                        <div id="summary-output" className="p-6 bg-gray-50 border border-gray-200 rounded-lg min-h-[100px]">
-                            {parsedSummary.length > 0 ? (
-                                parsedSummary.map((item, index) => {
-                                    if (item.type === 'text') {
-                                        return <div key={index} className="prose prose-sm max-w-none" dangerouslySetInnerHTML={{ __html: window.marked.parse(item.content) }} />;
-                                    }
-                                    if (item.type === 'chart') {
-                                        return <ChartRenderer key={index} chartData={item.content} />;
-                                    }
-                                    return null;
-                                })
-                            ) : (
-                                !isGenerating && <p className="text-gray-500">O resumo aparecerá aqui.</p>
-                            )}
-                        </div>
+
+                        {generatedCharts.length > 0 && !isGenerating && (
+                            <div className="mb-6 grid grid-cols-1 md:grid-cols-2 gap-6">
+                                {generatedCharts.map((chart, index) => (
+                                    <ChartRenderer key={index} chartData={chart} />
+                                ))}
+                            </div>
+                        )}
+
+                        {summaries.length > 0 && !isGenerating ? (
+                            <div id="summary-output" className="p-4 bg-gray-50 border border-gray-200 rounded-lg min-h-[100px]">
+                                {parsedSummary.length > 0 ? (
+                                    parsedSummary.map((item, index) => {
+                                        if (item.type === 'text') {
+                                            return <div key={index} className="prose prose-sm max-w-none" dangerouslySetInnerHTML={{ __html: window.marked.parse(item.content) }} />;
+                                        }
+                                        if (item.type === 'chart') {
+                                            return <ChartRenderer key={index} chartData={item.content} />;
+                                        }
+                                        return null;
+                                    })
+                                ) : null}
+                            </div>
+                        ) : (
+                            !isGenerating && (
+                                <div className="p-6 bg-gray-50 border border-gray-200 rounded-lg min-h-[100px]">
+                                    <p className="text-gray-500">O resumo aparecerá aqui.</p>
+                                </div>
+                            )
+                        )}
                     </div>
                 </main>
             </div>
